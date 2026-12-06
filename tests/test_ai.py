@@ -182,6 +182,10 @@ class _Handler(BaseHTTPRequestHandler):
         pass
 
     def do_POST(self):
+        # 返事の前に、送られてきた本文を必ず読み切る。読み残したまま閉じると、Windows では
+        # 相手に強制切断（RST）が届き、アプリが 401 などの返事を読む前に切断として扱われる
+        # （main で一度だけ ConnectionAbortedError になった）。
+        body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
         path = self.path
         if path == "/auth":
             self.send_response(401)
@@ -200,7 +204,6 @@ class _Handler(BaseHTTPRequestHandler):
             except OSError:
                 pass
         else:
-            body = self.rfile.read(int(self.headers["Content-Length"]))
             self.send_response(200)
             self.end_headers()
             self.wfile.write(json.dumps({"echo": json.loads(body)}).encode())
