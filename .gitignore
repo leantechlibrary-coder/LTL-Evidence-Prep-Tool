@@ -6,4 +6,8 @@ build/
 dist/
 *.egg-info/
 *.spec
+!packaging/ltl-prep.spec
+packaging/stage/
+packaging/out/
+packaging/*.pfx
 *.msix

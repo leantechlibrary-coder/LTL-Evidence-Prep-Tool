@@ -19,6 +19,12 @@ dev = [
     "packaging==26.4",   # tools/gen_thirdparty.py で uv.lock の依存条件を評価する（pytest も使っている）
 ]
 
+# exe 化（packaging/build.ps1）でだけ使う。アプリには入らない
+build = [
+    "pyinstaller==6.22.3",
+    "packaging==26.4",   # tools/gen_thirdparty.py（ビルド時に第三者ライセンス一覧を作り直す）
+]
+
 [build-system]
 requires = ["setuptools>=80"]
 build-backend = "setuptools.build_meta"

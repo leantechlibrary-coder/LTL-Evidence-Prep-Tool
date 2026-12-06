@@ -1,0 +1,114 @@
+# Windows でのテスト → exe 化（PyInstaller）→ MSIX 化
+#   - test : Windows 上で全テストを動かす（資格情報マネージャー・パス・フォントなど Windows 固有の部分も）
+#   - build: packaging/build.ps1（依存はロックどおり、exe の中身の検査と起動の確認を含む）
+# 成果物（.msix・exe一式の zip・このビルドで作った第三者ライセンス一覧）は、実行結果ページの
+# 「Artifacts」から入手できる。v で始まるタグを push すると、成果物を添付したリリースの下書きを作る。
+#
+# アクションはタグではなくコミットのハッシュで固定する（タグの付け替えによる差し替えを防ぐ）。
+# 更新は Dependabot が PR を出す。
+name: windows-build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  UV_VERSION: "0.11.32"
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+
+      # Python は .python-version の版を uv が用意する。依存は uv.lock どおり（ずれていたら止まる）
+      - name: Install dependencies
+        run: uv sync --frozen
+
+      # -rs: スキップされたテストがあれば理由を表示する
+      - name: Run tests
+        run: uv run --frozen pytest -q -rs
+
+  build:
+    needs: test
+    runs-on: windows-latest
+    timeout-minutes: 40
+    env:
+      # secrets はステップの if で直接参照できないため、有無だけを環境変数にする
+      HAS_SIGNING_CERT: ${{ secrets.LTL_PFX_BASE64 != '' }}
+    defaults:
+      run:
+        shell: pwsh   # PowerShell 7（UTF-8 既定）。build.ps1 の日本語を正しく読むため
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+
+      # 任意: Secrets に署名証明書があれば、ローカル検証用に署名する（Store 提出は未署名でよい）
+      #   LTL_PFX_BASE64   … .pfx を Base64 にした文字列
+      #   LTL_PFX_PASSWORD … .pfx のパスワード
+      - name: Restore signing certificate (optional)
+        if: env.HAS_SIGNING_CERT == 'true'
+        env:
+          LTL_PFX_BASE64: ${{ secrets.LTL_PFX_BASE64 }}
+        run: |
+          [IO.File]::WriteAllBytes("packaging\test-cert.pfx", [Convert]::FromBase64String($env:LTL_PFX_BASE64))
+
+      - name: Build exe and MSIX
+        env:
+          LTL_PFX_PASSWORD: ${{ secrets.LTL_PFX_PASSWORD }}
+        run: ./packaging/build.ps1
+
+      - name: Remove signing certificate
+        if: always()
+        run: Remove-Item packaging\test-cert.pfx -ErrorAction SilentlyContinue
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: ltl-prep-windows
+          path: |
+            packaging/out/*.msix
+            packaging/out/*.zip
+            src/ltl_prep/licenses/THIRDPARTY_LICENSES.txt
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    # タグ push 時のみ: 成果物を添付したリリースの「下書き」を作る（公開は手動）
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: ltl-prep-windows
+          path: out
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" $(find out -type f) \
+            --repo "$GITHUB_REPOSITORY" --draft --generate-notes --title "LTL 書証準備ツール $GITHUB_REF_NAME"

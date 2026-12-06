@@ -1,0 +1,21 @@
+# Dependabot: 依存の更新・脆弱性修正の PR を自動で作る。
+# 依存を更新したら tools/gen_thirdparty.py で第三者ライセンス一覧を作り直すこと（テストが落ちて知らせる）。
+version: 2
+updates:
+  - package-ecosystem: "uv"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      timezone: "Asia/Tokyo"
+    open-pull-requests-limit: 5
+    labels:
+      - "dependencies"
+
+  # workflows 内のアクション（ハッシュ固定のものも更新 PR が来る）
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+    labels:
+      - "dependencies"

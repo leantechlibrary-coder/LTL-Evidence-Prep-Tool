@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  LTL 書証準備ツール — MSIX マニフェスト。
+
+  [TODO] Identity の Name と Publisher は Partner Center の「Product identity」の値に置き換える。
+  DisplayName も Partner Center で予約した名前と完全に一致させる（全角・半角・空白を含めて）。
+  Version は build.ps1 が ltl_prep.__version__ から書き込むので、ここは 0.0.0.0 のままにする。
+  能力（Capabilities）は runFullTrust だけ。実行エイリアス（appExecutionAlias）は付けない。
+-->
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  IgnorableNamespaces="uap rescap">
+
+  <Identity
+    Name="LeanTechLibrary.EvidencePrep"
+    Publisher="CN=XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX"
+    Version="0.0.0.0"
+    ProcessorArchitecture="x64" />
+
+  <Properties>
+    <DisplayName>LTL 書証準備ツール</DisplayName>
+    <PublisherDisplayName>Lean Tech Library</PublisherDisplayName>
+    <Logo>Assets\StoreLogo.png</Logo>
+  </Properties>
+
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.17763.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+
+  <Resources>
+    <Resource Language="ja-JP" />
+  </Resources>
+
+  <Capabilities>
+    <!-- PyInstaller で作った exe を動かすのに必須（Store では審査で理由を説明する） -->
+    <rescap:Capability Name="runFullTrust" />
+  </Capabilities>
+
+  <Applications>
+    <Application Id="App" Executable="ltl-prep.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements
+        DisplayName="LTL 書証準備ツール"
+        Description="PDF分割・証拠番号付与・証拠説明書作成・ファイル名変換"
+        BackgroundColor="transparent"
+        Square150x150Logo="Assets\Square150x150Logo.png"
+        Square44x44Logo="Assets\Square44x44Logo.png">
+        <uap:DefaultTile Wide310x150Logo="Assets\Wide310x150Logo.png" />
+      </uap:VisualElements>
+    </Application>
+  </Applications>
+</Package>

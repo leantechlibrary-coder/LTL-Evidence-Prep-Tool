@@ -1,3 +1,7 @@
+import sys
+
+import pytest
+
 from ltl_prep import credentials as C
 
 
@@ -15,13 +19,21 @@ class FakeVault:
         del self.data[(service, user)]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows には資格情報マネージャーがある")
 def test_no_os_vault_on_this_platform_means_memory_only():
-    s = C.KeyStore()            # このテスト環境（Linux）では資格情報マネージャーがない
+    s = C.KeyStore()            # Windows 以外では資格情報マネージャーがないので、保存しない
     assert not s.can_persist
     assert s.set("anthropic", "k1") is False
     assert s.get("anthropic") == "k1"
     s.clear_memory()
     assert s.get("anthropic") == ""
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows でだけ確かめる")
+def test_windows_uses_credential_manager():
+    # 実際の保管庫には書き込まない（使えるかどうかの判定だけを見る）
+    assert C.KeyStore().can_persist
+    assert not C.KeyStore(use_os_vault=False).can_persist
 
 
 def test_vault_persists_storable_providers():

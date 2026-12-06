@@ -161,3 +161,35 @@
 - テスト：uv.lock から割り出したパッケージと一覧の見出しの版が一致すること、本体の AGPL 全文がリポジトリの LICENSE と同じこと、画面に版・ソースの場所・両方の全文が出ること。
 - テストは258件すべて通過。
 - 次の作業：PyInstaller の spec と MSIX の準備（AppxManifest、アイコン）。そのあと Windows 実機での確認（AI の実通信を含む）。
+
+## 2026-12-06（exe 化と MSIX の準備）
+
+- 移行元（Marker）の packaging 一式（build.ps1・マニフェスト・GitHub Actions）を土台に、統合版のものを作った。移行元から変えた点：
+  - 依存は pip ではなく uv で、ロックどおりに入れる（`uv sync --frozen --no-dev --group build`）。PyInstaller は新しい依存グループ `build` に版を固定して入れた（6.22.3。アプリには入らない）。
+  - コマンドラインの引数ではなく spec ファイル（`packaging/ltl-prep.spec`）で設定する。設定を読めば何を入れるかが分かるように。
+  - 同梱データ（フォント・ライセンス文書）は PyInstaller の datas でパッケージ内の位置のまま入れる。移行元は exe の隣に fonts を置いていたが、統合版の stamp.py はパッケージ直下の fonts を見つけられるので、置き場所を1つにした。
+  - UPX を使わない（ウイルス対策ソフトの誤検知を招きやすい）。
+  - マニフェストの版は build.ps1 が `ltl_prep.__version__` から書き込む（版の書き場所を増やさない）。リポジトリのマニフェストは 0.0.0.0 のまま。
+  - ビルド後に exe を起動して10秒動いていることを確かめる（DLL の取りこぼしは「すぐ落ちる」形で出るため）。
+  - GitHub Actions のアクションはタグではなくコミットのハッシュで固定した（タグを付け替えられても中身が変わらないように）。Dependabot が更新 PR を出す。checkout は認証情報を残さない設定にした。
+  - Windows 上でテストを全部動かすジョブを先に置いた。これまで Linux でしかテストしていなかったので、Windows 固有の部分（資格情報マネージャー、パス、フォント）を初めて確かめられる。
+  - 脆弱性検査（pip-audit）は uv.lock から書き出した、版とハッシュを固定した一覧に対して行う（アプリ用とビルド用の両方）。毎週月曜にも動かす。
+- `.python-version` を 3.14.6 にした（design.md §7「開発とビルドで細かい番号まで揃える」を uv に守らせる）。テストで実行中の Python と一致することを確かめる。
+- exe の中身の検査を `tools/check_bundle.py` に書いた（PowerShell の中に書くよりテストしやすいため）。
+  - 入れない方針のモジュール：tkinter・テスト用（pytest, unittest, test）・開発用（pip, setuptools, PyInstaller）・MCP・Qt の通信/Web/QML の Python モジュール。
+  - Qt6Network.dll は、Python から使うモジュール（PyQt6.QtNetwork）がなくても Qt の部品どうしの依存で付いてくることがある（Linux の試しビルドで確認）。DLL があるだけではアプリから使えないので、止めるのは Python モジュールのほうにした。
+  - C 拡張・DLL は、第三者ライセンス一覧で扱っているものだけを許す。たとえば `_sqlite3.pyd` や Tcl/Tk が入ったら止まる（一覧に載っていない＝表示漏れになるため）。初回の Windows ビルドで、ログの一覧（OK/NG）を見て過不足を直す。
+- 第三者ライセンス一覧に「Python に同梱される C ライブラリ」を足した。CPython の LICENSE.txt には、Windows 版で DLL として同梱される OpenSSL・expat・libffi・zlib・bzip2・liblzma・mpdecimal の条件が含まれていないため（このアプリは HTTPS で OpenSSL、xlsx/docx で expat・zlib、資格情報マネージャーで libffi を使う）。原文は各上流の GitHub から取り、出典を付けて `tools/license_texts/` に置いた。版はビルドに使う Python から読めるものだけ書く。
+  - 前回の notes に「Windows 版 Python の LICENSE.txt には OpenSSL 等の条件が追加されている」と書いたが、uv が用意する Python（python-build-standalone）は python.org 版と違い、そうなっていない。今回の対応で、どちらの Python でも漏れないようにした。
+- GitHub Actions の Windows ビルドを初めて動かした結果と、それを受けて直したこと：
+  - Windows でのテストは1件だけ落ちた（「資格情報マネージャーがない」ことを前提にした Linux 用のテスト）。Windows では使えるのが正しいので、テストを OS ごとに分け、Windows では「使える」ことを確かめるようにした。実際の保管庫には書き込まない。
+  - build.ps1 から動かす Python の表示が、英語版 Windows の既定の文字コード（cp1252）で日本語を出せずに落ちた。`PYTHONUTF8=1` にした。
+  - 検査の一覧で `_zstd.pyd`（Python 3.14 で入った zstd 圧縮。zipfile が読み込む）を「第三者ライブラリを含まない」に分類していた。中に Zstandard が入っているので、ライセンス一覧に足した（BSD-3-Clause）。
+  - Qt6Network.dll を引き込んでいたのは `qtuiotouchplugin`（ネットワーク越しのタッチ入力 TUIO を受け取るプラグイン。既定では読み込まれない）だった。不要なので spec で外し、Qt6Network.dll も外した。これで Qt の通信機能は exe に一切入らない。あわせて `opengl32sw.dll`（ソフトウェア OpenGL。約20MB。QtWidgets の画面は使わない）も外した。3つとも、入っていたら検査で止まるようにした。
+  - 生成スクリプトが、検出した C ライブラリの版をログに出すようにした（Windows のビルドで実際の版を確かめるため）。
+  - その結果、Windows 版の Python の zlib は zlib-ng（"1.3.1.zlib-ng"）だった。ライセンスは同じ Zlib 型だが著作権表示が違うので、zlib-ng の原文を足し、検出した版に合わせて切り替えるようにした。OpenSSL 3.5.7・expat 2.8.1・mpdecimal 4.0.0・Zstandard 1.5.7 は Linux と同じ。
+- Linux で同じ spec を使って試しにビルドし、同梱モジュール・フォント・ライセンス文書の位置が想定どおりであること、exe が起動することを確かめた（Windows 用の確認ではない）。
+- アイコンは仮（`tools/make_placeholder_icons.py` で作った、紙2枚と「甲1」の絵）。正式な絵は Opuさんが用意して差し替える。Pillow はこのスクリプトだけで使い、依存には入れない。
+- マニフェストの DisplayName は「LTL 書証準備ツール」（APP_TITLE と一致をテストで確かめる）。Identity の Name・Publisher は Partner Center で予約してから置き換える。
+- テストは269件通過（Windows でだけ動くもの1件は Linux ではスキップ）。
+- 次の作業：この PR で GitHub Actions の Windows ビルドを初めて動かし、結果（Windows でのテスト、検査の OK/NG 一覧、起動の確認）を見て直す。そのあと Opuさんの PC で MSIX を入れて動作確認（AI の実通信を含む）。

@@ -1,0 +1,65 @@
+# exe 化と MSIX 化
+
+`packaging/build.ps1` が、exe 化（PyInstaller）から MSIX 化までを行う。
+手元の Windows でも、GitHub Actions（`.github/workflows/windows-build.yml`）でも同じスクリプトを使う。
+
+## ファイル
+
+| ファイル | 役割 |
+|---|---|
+| `entry.py` | exe の入口（GUI を起動するだけ） |
+| `ltl-prep.spec` | PyInstaller の設定。onedir・コンソールなし・UPX なし。フォントとライセンス文書を同梱 |
+| `AppxManifest.xml` | MSIX のマニフェスト。能力は runFullTrust だけ |
+| `assets/` | アイコン（**今は仮**。`tools/make_placeholder_icons.py` で作ったもの） |
+| `build.ps1` | ビルド手順の本体 |
+| `../tools/check_bundle.py` | exe 一式の中身の検査 |
+| `../tools/gen_thirdparty.py` | 第三者ライセンス一覧の生成 |
+
+## build.ps1 がすること
+
+1. `uv sync --frozen --no-dev --group build`：ロックどおりに入れる（開発用は入れない）
+2. 第三者ライセンス一覧を、このビルド環境の Python・ライブラリで作り直す
+3. PyInstaller で exe 化
+4. `check_bundle.py` で中身を検査（止まったら理由が出る）
+   - 入れない方針のモジュール（テスト用・開発用・tkinter・MCP・Qt の通信機能）がない
+   - フォントとライセンス文書が入っている
+   - C 拡張・DLL が、第三者ライセンス一覧で扱っているものだけ（一覧にない部品＝表示漏れなので止める）
+5. exe を起動して、10秒後も動いていることを確かめる
+6. MSIX のレイアウトを組み、マニフェストに版（`ltl_prep.__version__` + `.0`）を書き込む
+7. `makeappx` で `packaging/out/ltl-prep-<版>.msix` を作る
+8. `packaging/test-cert.pfx` があればローカル検証用に署名する（Store 提出は未署名でよい）
+
+## 手元の Windows でビルドする
+
+必要なもの：uv、Windows SDK（makeappx.exe）。Python は `.python-version` の版を uv が用意する。
+
+```powershell
+pwsh -File packaging\build.ps1
+```
+
+ビルドすると `src/ltl_prep/licenses/THIRDPARTY_LICENSES.txt` が Windows 環境の内容に書き換わる。
+差分が出るのは想定どおり（コミットするかは版を出すときに決める）。
+
+## GitHub でビルドする
+
+PR・main への push で、Windows 上のテスト → ビルドが動く。
+成果物は実行結果ページの「Artifacts」→ `ltl-prep-windows`（30日保存）。
+
+- `ltl-prep-<版>.msix`：Store 提出用（未署名）
+- `ltl-prep-<版>-win-x64.zip`：exe 一式
+- `THIRDPARTY_LICENSES.txt`：このビルドで作った第三者ライセンス一覧（中身の確認用）
+
+`v0.1.0` のようなタグを push すると、成果物を添付したリリースの下書きができる（公開は手動）。
+Store に出す版には必ずタグを打つ（「このソフトについて」のソースへのリンク先になる）。
+
+## Store に出す前に置き換えるもの
+
+- `AppxManifest.xml` の Identity `Name` と `Publisher`：Partner Center の「Product identity」の値
+- `AppxManifest.xml` の `DisplayName`：予約した名前と完全一致（今は「LTL 書証準備ツール」。
+  変えるなら `gui/main_window.py` の `APP_TITLE` も合わせる。テストが一致を確かめている）
+- `assets/` のアイコン：正式な絵に差し替える（ファイル名と大きさは同じに。テストが大きさを確かめている）
+
+## 版を上げるとき
+
+`pyproject.toml` の `version` と `src/ltl_prep/__init__.py` の `__version__` を同じ値にする（テストが一致を確かめる）。
+マニフェストの `Version` は `0.0.0.0` のまま（build.ps1 が書き込む）。
