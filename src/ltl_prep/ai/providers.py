@@ -1,0 +1,208 @@
+"""5つのAIプロバイダ（Anthropic / OpenAI / Google / Bedrock / Ollama）への依頼と返答の読み取り。
+
+どのプロバイダも「PNG画像1枚と指示文を送り、JSONの文字列を受け取る」という同じ形にそろえる。
+返答の中身の検証は core.schedule.validate_extraction が行う（ここでは文字列を取り出すだけ）。
+"""
+from __future__ import annotations
+
+import base64
+import re
+from dataclasses import dataclass
+from urllib.parse import quote
+
+from ltl_prep.ai import endpoints, http
+from ltl_prep.ai.bedrock_key import parse_short_term_key
+from ltl_prep.core.schedule import EXTRACTION_PROMPT, validate_extraction
+
+ANTHROPIC, OPENAI, GOOGLE, BEDROCK, OLLAMA = "anthropic", "openai", "google", "bedrock", "ollama"
+PROVIDERS = (ANTHROPIC, OPENAI, GOOGLE, BEDROCK, OLLAMA)
+DISPLAY_NAMES = {
+    ANTHROPIC: "Anthropic（Claude）",
+    OPENAI: "OpenAI",
+    GOOGLE: "Google（Gemini）",
+    BEDROCK: "Amazon Bedrock",
+    OLLAMA: "Ollama（このPC内）",
+}
+
+# 既定モデル（2026-12時点）。アプリの更新で差し替える。
+DEFAULT_MODELS = {
+    ANTHROPIC: "claude-sonnet-5-5",
+    OPENAI: "gpt-6.2-sol",
+    GOOGLE: "gemini-3.8-flash",
+    BEDROCK: "global.anthropic.claude-sonnet-5-5",
+    OLLAMA: "",   # 利用者のPCに入っているモデルから選ぶ
+}
+
+# 思考を伴うモデルでも返答が途中で切れないよう余裕を持たせる（返答自体は短い）
+MAX_OUTPUT_TOKENS = 4096
+CLOUD_TIMEOUT = 120.0
+OLLAMA_TIMEOUT = 600.0
+
+# 手入力のモデル名に許す文字（URL・ヘッダーへの混入を防ぐ）
+_MODEL_RE = re.compile(r"^[A-Za-z0-9._:\-]{1,128}$")
+# Ollama のモデル名は「名前空間/モデル:タグ」の形もある
+_OLLAMA_MODEL_RE = re.compile(
+    r"^[A-Za-z0-9][A-Za-z0-9._\-]*(/[A-Za-z0-9][A-Za-z0-9._\-]*)?(:[A-Za-z0-9._\-]+)?$"
+)
+# Ollama で許すモデルの系統（名前の先頭）。docs/design.md「Ollama の扱い」
+OLLAMA_ALLOWED_FAMILIES = ("gemma",)
+
+
+def is_valid_model_name(provider: str, model: str) -> bool:
+    if provider == OLLAMA:
+        return bool(model) and len(model) <= 128 and bool(_OLLAMA_MODEL_RE.match(model))
+    return bool(_MODEL_RE.match(model or ""))
+
+
+@dataclass(frozen=True)
+class Request:
+    url: str
+    headers: dict
+    payload: dict
+    timeout: float
+
+
+def _b64(png: bytes) -> str:
+    return base64.b64encode(png).decode("ascii")
+
+
+# ---- 依頼の組み立て ---------------------------------------------------------
+
+def build_request(provider: str, model: str, key: str, png: bytes, prompt: str = EXTRACTION_PROMPT) -> Request:
+    if provider not in PROVIDERS:
+        raise ValueError(f"未対応のプロバイダです: {provider}")
+    if not is_valid_model_name(provider, model):
+        raise ValueError("モデル名に使えない文字が含まれています。")
+    img = _b64(png)
+
+    if provider == ANTHROPIC:
+        return Request(
+            endpoints.ANTHROPIC_URL,
+            {"x-api-key": key, "anthropic-version": "2023-06-01"},
+            {
+                "model": model,
+                "max_tokens": MAX_OUTPUT_TOKENS,
+                "messages": [{"role": "user", "content": [
+                    {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": img}},
+                    {"type": "text", "text": prompt},
+                ]}],
+            },
+            CLOUD_TIMEOUT,
+        )
+    if provider == OPENAI:
+        return Request(
+            endpoints.OPENAI_URL,
+            {"Authorization": f"Bearer {key}"},
+            {
+                "model": model,
+                "max_output_tokens": MAX_OUTPUT_TOKENS,
+                "store": False,
+                "input": [{"role": "user", "content": [
+                    {"type": "input_image", "image_url": f"data:image/png;base64,{img}"},
+                    {"type": "input_text", "text": prompt},
+                ]}],
+            },
+            CLOUD_TIMEOUT,
+        )
+    if provider == GOOGLE:
+        return Request(
+            endpoints.GOOGLE_URL_TMPL.format(model=quote(model, safe="")),
+            {"x-goog-api-key": key},
+            {
+                "contents": [{"role": "user", "parts": [
+                    {"inline_data": {"mime_type": "image/png", "data": img}},
+                    {"text": prompt},
+                ]}],
+                "generationConfig": {"responseMimeType": "application/json", "maxOutputTokens": MAX_OUTPUT_TOKENS},
+            },
+            CLOUD_TIMEOUT,
+        )
+    if provider == BEDROCK:
+        k = parse_short_term_key(key)
+        return Request(
+            endpoints.BEDROCK_URL_TMPL.format(region=k.region, model=quote(model, safe="")),
+            {"Authorization": f"Bearer {k.token}"},
+            {
+                "messages": [{"role": "user", "content": [
+                    {"image": {"format": "png", "source": {"bytes": img}}},
+                    {"text": prompt},
+                ]}],
+                "inferenceConfig": {"maxTokens": MAX_OUTPUT_TOKENS},
+            },
+            CLOUD_TIMEOUT,
+        )
+    # OLLAMA
+    if not model.lower().startswith(OLLAMA_ALLOWED_FAMILIES):
+        raise ValueError("Ollama で使えるのは Gemma 系の画像対応モデルだけです。")
+    return Request(
+        endpoints.OLLAMA_BASE + "/api/chat",
+        {},
+        {
+            "model": model,
+            "stream": False,
+            "format": "json",
+            "messages": [{"role": "user", "content": prompt, "images": [img]}],
+        },
+        OLLAMA_TIMEOUT,
+    )
+
+
+# ---- 返答から文字列を取り出す ------------------------------------------------
+
+def _first_text(parts) -> str:
+    for p in parts or []:
+        if isinstance(p, dict) and isinstance(p.get("text"), str):
+            return p["text"]
+    raise http.ProviderError("AIサービスの返事に文章が含まれていませんでした。")
+
+
+def extract_text(provider: str, resp: dict) -> str:
+    try:
+        if provider == ANTHROPIC:
+            return _first_text([c for c in resp["content"] if c.get("type") == "text"])
+        if provider == OPENAI:
+            for item in resp.get("output", []):
+                if item.get("type") == "message":
+                    return _first_text([c for c in item.get("content", []) if c.get("type") == "output_text"])
+            raise KeyError("output")
+        if provider == GOOGLE:
+            return _first_text(resp["candidates"][0]["content"]["parts"])
+        if provider == BEDROCK:
+            return _first_text(resp["output"]["message"]["content"])
+        if provider == OLLAMA:
+            text = resp["message"]["content"]
+            if not isinstance(text, str):
+                raise TypeError
+            return text
+    except (KeyError, IndexError, TypeError, AttributeError):
+        raise http.ProviderError("AIサービスの返事の形式が想定と違いました。") from None
+    raise ValueError(f"未対応のプロバイダです: {provider}")
+
+
+def extract_fields(provider: str, model: str, key: str, png: bytes, send=http.send_json) -> dict:
+    """画像1枚から証拠説明書の4項目を取り出す。検証に通らなければ ExtractionError。
+
+    send は通信関数（テストで差し替えるため）。
+    """
+    req = build_request(provider, model, key, png)
+    resp = send(req.url, req.payload, req.headers, req.timeout)
+    return validate_extraction(extract_text(provider, resp))
+
+
+# ---- Ollama のモデル一覧 -----------------------------------------------------
+
+def list_ollama_vision_models(send=http.send_json) -> list[str]:
+    """このPCの Ollama に入っているモデルのうち、許可した系統で画像に対応するものだけを返す。"""
+    tags = send(endpoints.OLLAMA_BASE + "/api/tags", None, {}, 10.0, method="GET")
+    names = []
+    for m in tags.get("models", []) if isinstance(tags, dict) else []:
+        name = m.get("name") if isinstance(m, dict) else None
+        if not isinstance(name, str) or not is_valid_model_name(OLLAMA, name):
+            continue
+        if not name.lower().startswith(OLLAMA_ALLOWED_FAMILIES):
+            continue
+        info = send(endpoints.OLLAMA_BASE + "/api/show", {"model": name}, {}, 10.0)
+        caps = info.get("capabilities", []) if isinstance(info, dict) else []
+        if isinstance(caps, list) and "vision" in caps:
+            names.append(name)
+    return sorted(names)
