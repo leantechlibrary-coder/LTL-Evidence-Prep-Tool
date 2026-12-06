@@ -106,14 +106,23 @@ def test_check_bundle_classifies_binaries():
     cb = _tool("check_bundle")
     ok = ["_internal/python314.dll", "_internal/_ssl.pyd", "_internal/libcrypto-3-x64.dll",
           "_internal/libffi-8.dll", "_internal/_decimal.pyd", "_internal/VCRUNTIME140_1.dll",
-          "_internal/PyQt6/Qt6/bin/Qt6Core.dll", "_internal/PyQt6/Qt6/bin/Qt6Network.dll",
+          "_internal/PyQt6/Qt6/bin/Qt6Core.dll", "_internal/_zstd.pyd",
           "_internal/PyQt6/QtWidgets.pyd", "_internal/pymupdf/_mupdf.pyd"]
     for rel in ok:
         assert cb.classify(rel) is None, rel
     ng = ["_internal/_sqlite3.pyd", "_internal/sqlite3.dll", "_internal/tcl86t.dll",
-          "_internal/PyQt6/QtNetwork.pyd", "_internal/somepkg.libs/foo.dll", "_internal/unknown.dll"]
+          "_internal/PyQt6/QtNetwork.pyd", "_internal/somepkg.libs/foo.dll", "_internal/unknown.dll",
+          "_internal/PyQt6/Qt6/bin/Qt6Network.dll", "_internal/PyQt6/Qt6/bin/opengl32sw.dll",
+          "_internal/PyQt6/Qt6/plugins/generic/qtuiotouchplugin.dll"]
     for rel in ng:
         assert cb.classify(rel) is not None, rel
+
+
+def test_spec_and_checker_drop_the_same_binaries():
+    cb = _tool("check_bundle")
+    spec = (PKG_DIR / "ltl-prep.spec").read_text(encoding="utf-8")
+    for name in cb.FORBIDDEN_BINARIES:
+        assert f'"{name}"' in spec, name
 
 
 def test_every_python_c_lib_has_license_text():

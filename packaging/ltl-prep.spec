@@ -33,6 +33,14 @@ a = Analysis(
     excludes=EXCLUDES,
     noarchive=False,
 )
+# 依存の解析で付いてくるが使わない DLL を外す（tools/check_bundle.py も確かめる）
+#   qtuiotouchplugin … ネットワーク越しのタッチ入力（TUIO）のプラグイン。既定では読み込まれないが、
+#                      Qt6Network を引き込む。外せば Qt の通信機能が丸ごと入らなくなる
+#   Qt6Network       … 上のプラグインだけが使っていた
+#   opengl32sw       … ソフトウェア OpenGL（Mesa）。QtWidgets の画面は OpenGL を使わない
+DROP_BINARIES = {"qtuiotouchplugin.dll", "qt6network.dll", "opengl32sw.dll"}
+a.binaries = [b for b in a.binaries if Path(b[0]).name.lower() not in DROP_BINARIES]
+
 pyz = PYZ(a.pure)
 exe = EXE(
     pyz,

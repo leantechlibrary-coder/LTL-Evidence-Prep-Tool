@@ -55,6 +55,7 @@ PYTHON_C_LIBS = (
     ("bzip2", "bzip2", "bzip2-1.0.6", "zip の読み書き（標準ライブラリの zipfile が読み込む）", ""),
     ("xz", "liblzma（XZ Utils）", "0BSD", "zip の読み書き（標準ライブラリの zipfile が読み込む）", ""),
     ("mpdecimal", "mpdecimal", "BSD-2-Clause", "十進数演算（標準ライブラリの decimal。openpyxl 等が読み込む）", "decimal.__libmpdec_version__"),
+    ("zstd", "Zstandard", "BSD-3-Clause", "zip の読み書き（標準ライブラリの zipfile が読み込む）", "compression.zstd.zstd_version_info"),
 )
 
 LICENSE_FILE = re.compile(r"^(LICEN[CS]E|COPYING|NOTICE)", re.IGNORECASE)
@@ -154,11 +155,13 @@ def c_lib_version(expr: str) -> str:
     """ビルドに使う Python に入っている版を読む。読めなければ空。"""
     if not expr:
         return ""
-    mod, _, attr = expr.partition(".")
+    import importlib
+    mod, _, attr = expr.rpartition(".")
     try:
-        return str(getattr(__import__(mod), attr))
+        value = getattr(importlib.import_module(mod), attr)
     except (ImportError, AttributeError):
         return ""
+    return ".".join(map(str, value)) if isinstance(value, tuple) else str(value)
 
 
 def section(title: str, lines: list[str], body_files: list[tuple[str, str]]) -> str:
@@ -213,6 +216,7 @@ def build(site: Path) -> str:
         [(py.name, py.read_text(encoding="utf-8", errors="replace"))]))
     for key, name, lic, use, ver in PYTHON_C_LIBS:
         version = c_lib_version(ver)
+        print(f"  {name}: {version or '（版は読めない）'}")   # ビルドのログで実際の版を確かめるため
         notes = [f"Python に同梱。このソフトでの用途：{use}"]
         if version:
             notes.append(f"ビルドに使った Python に入っている版：{version}")

@@ -181,8 +181,14 @@
   - C 拡張・DLL は、第三者ライセンス一覧で扱っているものだけを許す。たとえば `_sqlite3.pyd` や Tcl/Tk が入ったら止まる（一覧に載っていない＝表示漏れになるため）。初回の Windows ビルドで、ログの一覧（OK/NG）を見て過不足を直す。
 - 第三者ライセンス一覧に「Python に同梱される C ライブラリ」を足した。CPython の LICENSE.txt には、Windows 版で DLL として同梱される OpenSSL・expat・libffi・zlib・bzip2・liblzma・mpdecimal の条件が含まれていないため（このアプリは HTTPS で OpenSSL、xlsx/docx で expat・zlib、資格情報マネージャーで libffi を使う）。原文は各上流の GitHub から取り、出典を付けて `tools/license_texts/` に置いた。版はビルドに使う Python から読めるものだけ書く。
   - 前回の notes に「Windows 版 Python の LICENSE.txt には OpenSSL 等の条件が追加されている」と書いたが、uv が用意する Python（python-build-standalone）は python.org 版と違い、そうなっていない。今回の対応で、どちらの Python でも漏れないようにした。
+- GitHub Actions の Windows ビルドを初めて動かした結果と、それを受けて直したこと：
+  - Windows でのテストは1件だけ落ちた（「資格情報マネージャーがない」ことを前提にした Linux 用のテスト）。Windows では使えるのが正しいので、テストを OS ごとに分け、Windows では「使える」ことを確かめるようにした。実際の保管庫には書き込まない。
+  - build.ps1 から動かす Python の表示が、英語版 Windows の既定の文字コード（cp1252）で日本語を出せずに落ちた。`PYTHONUTF8=1` にした。
+  - 検査の一覧で `_zstd.pyd`（Python 3.14 で入った zstd 圧縮。zipfile が読み込む）を「第三者ライブラリを含まない」に分類していた。中に Zstandard が入っているので、ライセンス一覧に足した（BSD-3-Clause）。
+  - Qt6Network.dll を引き込んでいたのは `qtuiotouchplugin`（ネットワーク越しのタッチ入力 TUIO を受け取るプラグイン。既定では読み込まれない）だった。不要なので spec で外し、Qt6Network.dll も外した。これで Qt の通信機能は exe に一切入らない。あわせて `opengl32sw.dll`（ソフトウェア OpenGL。約20MB。QtWidgets の画面は使わない）も外した。3つとも、入っていたら検査で止まるようにした。
+  - 生成スクリプトが、検出した C ライブラリの版をログに出すようにした（Windows のビルドで実際の版を確かめるため）。
 - Linux で同じ spec を使って試しにビルドし、同梱モジュール・フォント・ライセンス文書の位置が想定どおりであること、exe が起動することを確かめた（Windows 用の確認ではない）。
 - アイコンは仮（`tools/make_placeholder_icons.py` で作った、紙2枚と「甲1」の絵）。正式な絵は Opuさんが用意して差し替える。Pillow はこのスクリプトだけで使い、依存には入れない。
 - マニフェストの DisplayName は「LTL 書証準備ツール」（APP_TITLE と一致をテストで確かめる）。Identity の Name・Publisher は Partner Center で予約してから置き換える。
-- テストは268件すべて通過。
+- テストは269件通過（Windows でだけ動くもの1件は Linux ではスキップ）。
 - 次の作業：この PR で GitHub Actions の Windows ビルドを初めて動かし、結果（Windows でのテスト、検査の OK/NG 一覧、起動の確認）を見て直す。そのあと Opuさんの PC で MSIX を入れて動作確認（AI の実通信を含む）。

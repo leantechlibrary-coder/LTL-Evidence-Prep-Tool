@@ -5,9 +5,8 @@
   2. 刻印フォントとライセンス文書が入っている
   3. 入っている C 拡張・DLL が、第三者ライセンス一覧で扱っているものだけである
      （一覧にない部品＝ライセンス表示の漏れ、なので止める）
-  4. Qt の通信・Web 表示・QML の Python モジュール（PyQt6.QtNetwork 等）を入れていない
-     （Qt の部品どうしの依存で Qt6Network.dll が付いてくることはあるが、Python から読み込む
-      モジュールがなければアプリから使えない）
+  4. Qt の通信・Web 表示・QML の Python モジュール（PyQt6.QtNetwork 等）と、spec で外している
+     DLL（Qt6Network.dll 等）を入れていない
 
 使い方:  python tools/check_bundle.py dist/ltl-prep build/ltl-prep/PYZ-00.toc
 問題があれば理由を表示して終了コード 1 で終わる。
@@ -48,6 +47,7 @@ PYTHON_BINARIES = {
     r"_bz2\.pyd": "bzip2",
     r"_lzma\.pyd": "xz",
     r"_decimal\.pyd": "mpdecimal",
+    r"_zstd\.pyd": "zstd",
     r"zlib\d*\.dll": "zlib",
     r"_zlib\.pyd": "zlib",
     r"(select|unicodedata|_socket|_queue|_multiprocessing|_overlapped|_asyncio|_uuid|_wmi|"
@@ -63,6 +63,12 @@ PACKAGE_DIRS = ("PyQt6", "pymupdf", "fontTools", "pywin32_ctypes", "win32ctypes"
 # このアプリは Qt の通信機能を使わない（通信は ai/ の urllib だけ）。PyQt6 の Python モジュール名
 FORBIDDEN_QT = ("QtNetwork.", "QtWebEngine", "QtQml.", "QtQuick.")
 
+# spec で外している DLL（入っていたら外し忘れ）。
+#   qtuiotouchplugin … ネットワーク越しのタッチ入力（TUIO）。これが Qt6Network を引き込む
+#   Qt6Network       … Qt の通信機能
+#   opengl32sw       … ソフトウェア OpenGL（Mesa）。QtWidgets の画面には要らない
+FORBIDDEN_BINARIES = ("qtuiotouchplugin.dll", "qt6network.dll", "opengl32sw.dll")
+
 
 def forbidden_in_toc(toc_text: str) -> list[str]:
     found = []
@@ -77,6 +83,8 @@ def classify(rel: str) -> str | None:
     parts = rel.replace("\\", "/").split("/")
     name = parts[-1]
     inner = parts[1:-1] if parts[0] == "_internal" else parts[:-1]
+    if name.lower() in FORBIDDEN_BINARIES:
+        return f"外す方針の DLL が入っています（spec の DROP_BINARIES を確認）: {rel}"
     if name.lower().endswith(".pyd") and name.startswith(FORBIDDEN_QT):
         return f"使わない Qt の通信・QML のモジュールが入っています: {rel}"
     if inner and inner[0] in PACKAGE_DIRS:
