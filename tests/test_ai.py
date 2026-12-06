@@ -1,0 +1,241 @@
+"""ai/ のテスト。実際の通信はせず、送信関数を差し替えて確かめる。"""
+import base64
+import datetime as dt
+import json
+
+import pytest
+
+from ltl_prep.ai import bedrock_key as bk
+from ltl_prep.ai import endpoints, http
+from ltl_prep.ai import providers as P
+from ltl_prep.core.schedule import ExtractionError
+
+PNG = b"\x89PNG\r\n\x1a\nfake"
+GOOD = json.dumps({"title": "請求書", "author": "株式会社A", "date": "2024年3月15日", "purpose": "請求金額の存在"},
+                  ensure_ascii=False)
+
+
+def make_short_key(region="ap-northeast-1", signed=None, expires=43200):
+    signed = signed or dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=5)
+    url = ("bedrock.amazonaws.com/?Action=CallWithBearerToken&X-Amz-Algorithm=AWS4-HMAC-SHA256"
+           f"&X-Amz-Credential=ASIAEXAMPLE%2F{signed:%Y%m%d}%2F{region}%2Fbedrock%2Faws4_request"
+           f"&X-Amz-Date={signed:%Y%m%dT%H%M%SZ}&X-Amz-Expires={expires}&X-Amz-SignedHeaders=host"
+           "&X-Amz-Signature=abc&Version=1")
+    return "bedrock-api-key-" + base64.b64encode(url.encode()).decode()
+
+
+# ---- 宛先の許可 ----
+
+@pytest.mark.parametrize("url", [
+    "https://api.anthropic.com/v1/messages",
+    "https://api.openai.com/v1/responses",
+    "https://generativelanguage.googleapis.com/v1beta/models/x:generateContent",
+    "https://bedrock-runtime.ap-northeast-1.amazonaws.com/model/x/converse",
+    "http://127.0.0.1:11434/api/chat",
+    "http://localhost:11434/api/tags",
+])
+def test_allowed_urls(url):
+    assert endpoints.is_allowed_url(url)
+
+
+@pytest.mark.parametrize("url", [
+    "http://api.anthropic.com/v1/messages",            # HTTP は不可
+    "https://api.anthropic.com.evil.example/v1",      # 似た名前
+    "https://evil.example/?h=api.anthropic.com",
+    "https://user:pw@api.openai.com/v1/responses",
+    "https://api.openai.com:8443/v1/responses",
+    "https://bedrock-runtime.evil.amazonaws.com/x",   # リージョン形式でない
+    "http://192.168.1.5:11434/api/chat",              # 自PC以外の Ollama
+    "http://127.0.0.1:8080/api/chat",                 # 別のポート
+    "file:///etc/passwd",
+])
+def test_blocked_urls(url):
+    assert not endpoints.is_allowed_url(url)
+
+
+def test_send_json_refuses_blocked_url_without_connecting():
+    with pytest.raises(http.ProviderError, match="許可されていない"):
+        http.send_json("https://evil.example/", {}, {}, 1.0)
+
+
+# ---- モデル名 ----
+
+@pytest.mark.parametrize("provider, model, ok", [
+    (P.ANTHROPIC, "claude-sonnet-5-5", True),
+    (P.BEDROCK, "global.anthropic.claude-sonnet-5-5", True),
+    (P.GOOGLE, "gemini-3.8-flash", True),
+    (P.OPENAI, "gpt-6.2-sol", True),
+    (P.OPENAI, "gpt/../../x", False),
+    (P.GOOGLE, "a b", False),
+    (P.ANTHROPIC, "x\r\nX-Evil: 1", False),
+    (P.OLLAMA, "gemma4:12b", True),
+    (P.OLLAMA, "library/gemma3:4b", True),
+    (P.OLLAMA, "../gemma", False),
+])
+def test_model_name_validation(provider, model, ok):
+    assert P.is_valid_model_name(provider, model) is ok
+
+
+# ---- 依頼の組み立てと返答の取り出し ----
+
+FAKE_RESPONSES = {
+    P.ANTHROPIC: {"content": [{"type": "thinking", "thinking": "..."}, {"type": "text", "text": GOOD}]},
+    P.OPENAI: {"output": [{"type": "reasoning"}, {"type": "message", "content": [{"type": "output_text", "text": GOOD}]}]},
+    P.GOOGLE: {"candidates": [{"content": {"parts": [{"text": GOOD}]}}]},
+    P.BEDROCK: {"output": {"message": {"content": [{"text": GOOD}]}}},
+    P.OLLAMA: {"message": {"content": GOOD}},
+}
+
+
+@pytest.mark.parametrize("provider", P.PROVIDERS)
+def test_extract_fields_roundtrip(provider):
+    key = make_short_key() if provider == P.BEDROCK else "sk-test-key"
+    model = "gemma4:12b" if provider == P.OLLAMA else P.DEFAULT_MODELS[provider]
+    sent = {}
+
+    def fake_send(url, payload, headers, timeout, method="POST"):
+        assert endpoints.is_allowed_url(url)
+        sent.update(url=url, payload=payload, headers=headers)
+        return FAKE_RESPONSES[provider]
+
+    out = P.extract_fields(provider, model, key, PNG, send=fake_send)
+    assert out["title"] == "請求書" and out["purpose"] == "請求金額の存在"
+    assert base64.b64encode(PNG).decode() in json.dumps(sent["payload"])
+    if provider == P.BEDROCK:
+        assert "ap-northeast-1" in sent["url"] and sent["headers"]["Authorization"].startswith("Bearer bedrock-api-key-")
+    if provider == P.OLLAMA:
+        assert sent["headers"] == {}   # キーを送らない
+    if provider == P.OPENAI:
+        assert sent["payload"]["store"] is False
+
+
+def test_bad_ai_answer_is_rejected():
+    def fake_send(*a, **k):
+        return {"content": [{"type": "text", "text": "すみません、読めませんでした"}]}
+    with pytest.raises(ExtractionError):
+        P.extract_fields(P.ANTHROPIC, "claude-sonnet-5-5", "k", PNG, send=fake_send)
+
+
+def test_unexpected_response_shape():
+    with pytest.raises(http.ProviderError):
+        P.extract_text(P.GOOGLE, {"error": "x"})
+
+
+def test_ollama_refuses_other_families():
+    with pytest.raises(ValueError, match="Gemma"):
+        P.build_request(P.OLLAMA, "gpt-oss:20b", "", PNG)
+
+
+def test_list_ollama_vision_models():
+    def fake_send(url, payload, headers, timeout, method="POST"):
+        if url.endswith("/api/tags"):
+            return {"models": [{"name": "gemma4:12b"}, {"name": "gemma3:1b"}, {"name": "gpt-oss:20b"},
+                               {"name": "qwen2.5vl:7b"}, {"name": "bad name"}]}
+        caps = {"gemma4:12b": ["completion", "vision"], "gemma3:1b": ["completion"]}
+        return {"capabilities": caps.get(payload["model"], ["completion", "vision"])}
+    assert P.list_ollama_vision_models(send=fake_send) == ["gemma4:12b"]
+
+
+# ---- Bedrock 短期キー ----
+
+def test_parse_short_term_key():
+    k = bk.parse_short_term_key(make_short_key("us-east-1"))
+    assert k.region == "us-east-1"
+    assert dt.timedelta(hours=11) < k.remaining() <= dt.timedelta(hours=12)
+
+
+def test_short_key_without_scheme_or_padding():
+    key = make_short_key().rstrip("=")
+    assert bk.parse_short_term_key(key).region == "ap-northeast-1"
+
+
+@pytest.mark.parametrize("key, msg", [
+    ("ABSKQmVkcm9ja0FQSUtleS1abc", "長期キー"),
+    ("sk-ant-xxxx", "短期キーではありません"),
+    ("bedrock-api-key-!!!!", "形式"),
+    ("bedrock-api-key-" + base64.b64encode(b"bedrock.amazonaws.com/?Action=x").decode(), "形式"),
+])
+def test_short_key_rejected(key, msg):
+    with pytest.raises(bk.BedrockKeyError, match=msg):
+        bk.parse_short_term_key(key)
+
+
+def test_expired_short_key_rejected():
+    old = dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=13)
+    with pytest.raises(bk.BedrockKeyError, match="期限"):
+        bk.parse_short_term_key(make_short_key(signed=old))
+
+
+def test_short_key_bad_region_rejected():
+    with pytest.raises(bk.BedrockKeyError, match="リージョン"):
+        bk.parse_short_term_key(make_short_key(region="evil-example"))
+
+
+# ---- 実際のHTTP（自PCの 11434 番に仮のサーバを立てて確かめる）----
+
+import socket
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+
+class _Handler(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def do_POST(self):
+        path = self.path
+        if path == "/auth":
+            self.send_response(401)
+            self.end_headers()
+        elif path == "/redirect":
+            self.send_response(302)
+            self.send_header("Location", "https://evil.example/")
+            self.end_headers()
+        elif path == "/big":
+            data = b"x" * (http.MAX_RESPONSE_BYTES + 10)
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            try:
+                self.wfile.write(data)
+            except OSError:
+                pass
+        else:
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(json.dumps({"echo": json.loads(body)}).encode())
+
+
+@pytest.fixture
+def local_server():
+    try:
+        srv = HTTPServer(("127.0.0.1", endpoints.OLLAMA_PORT), _Handler)
+    except OSError:
+        pytest.skip("11434番ポートが使用中")
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    yield "http://127.0.0.1:11434"
+    srv.shutdown()
+    srv.server_close()
+
+
+def test_http_roundtrip(local_server):
+    assert http.send_json(local_server + "/ok", {"a": "日本語"}, {}, 5.0) == {"echo": {"a": "日本語"}}
+
+
+def test_http_auth_error_has_no_key(local_server):
+    with pytest.raises(http.AuthError) as ei:
+        http.send_json(local_server + "/auth", {}, {"x-api-key": "SECRET-KEY-123"}, 5.0)
+    assert "SECRET-KEY-123" not in str(ei.value)
+
+
+def test_http_refuses_redirect(local_server):
+    with pytest.raises(http.ProviderError, match="転送"):
+        http.send_json(local_server + "/redirect", {}, {}, 5.0)
+
+
+def test_http_refuses_oversized_response(local_server):
+    # 上限で読むのをやめるため、相手側の切断として検出される場合もある。どちらでも受け取らないこと。
+    with pytest.raises(http.ProviderError):
+        http.send_json(local_server + "/big", {}, {}, 5.0)

@@ -1,0 +1,33 @@
+[project]
+name = "ltl-evidence-prep"
+version = "0.1.0"
+description = "書証準備ツール（PDF分割・証拠番号付与・証拠説明書作成支援・ファイル名変換）"
+license = "AGPL-3.0-only"
+requires-python = "==3.14.*"
+# 実行時依存はバージョンを完全固定する（CLAUDE.md の方針）。追加時は docs/notes.md に理由を書く。
+dependencies = [
+    "pymupdf-lite==2.2",   # AGPL-3.0。PDF処理。pymupdf 本体は onnxruntime 等を引き込むため lite を使う
+    "PyQt6==6.12.1",       # GPL-3.0。GUI
+    "openpyxl==3.1.5",     # MIT。証拠説明書 xlsx の読み書き
+    "fonttools==4.69.1",   # MIT。刻印フォントのサブセット埋め込み
+    "keyring==25.7.0",     # MIT。Windows 資格情報マネージャーへの APIキー保存
+]
+
+[dependency-groups]
+dev = [
+    "pytest==9.2.0",
+]
+
+[build-system]
+requires = ["setuptools>=80"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+ltl_prep = ["fonts/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

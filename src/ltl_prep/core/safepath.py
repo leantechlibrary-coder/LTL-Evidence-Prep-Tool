@@ -1,0 +1,148 @@
+"""出力ファイル名・出力先の検証（全機能で共通）。
+
+方針:
+  - 元ファイルは変更しない。出力は新しく作ったフォルダへ書く。
+  - 既存ファイルは上書きしない（排他作成 'xb' で開く）。
+  - 出力先が出力フォルダの直下以外を指したら拒否する。
+  - Windows で使えない名前（禁止文字・予約名・末尾のピリオド/空白・長すぎる名前）を拒否する。
+
+名前を「直す」のは sanitize_component、「確かめる」のは validate_filename。
+外部から来た文字列（証拠説明書の標目、AIの返答など）でファイル名を作るときは、
+必ず sanitize_component を通してから safe_output_path で最終確認する。
+"""
+from __future__ import annotations
+
+import os
+import re
+import shutil
+from pathlib import Path
+
+# Windows のファイル名に使えない文字と制御文字
+_FORBIDDEN_RE = re.compile(r'[\\/:*?"<>|\x00-\x1f\x7f]')
+
+# Windows の予約名。拡張子が付いていても予約扱い（CON.pdf も不可）。
+# COM/LPT は上付き数字（¹²³）も予約に含まれる。
+_RESERVED = {"CON", "PRN", "AUX", "NUL"}
+_RESERVED |= {f"COM{c}" for c in "0123456789¹²³"}
+_RESERVED |= {f"LPT{c}" for c in "0123456789¹²³"}
+
+# 1要素（ファイル名）の上限。NTFS は UTF-16 で 255 単位。
+MAX_COMPONENT_UTF16 = 255
+# パス全体の上限。長いパスの設定に頼らず、従来の MAX_PATH（260、終端文字込み）に収める。
+MAX_PATH_CHARS = 259
+
+
+class UnsafePathError(ValueError):
+    """出力名・出力先が安全でないときに送出する。メッセージは利用者に見せてよい文言。"""
+
+
+def _utf16_len(s: str) -> int:
+    return len(s.encode("utf-16-le")) // 2
+
+
+def sanitize_component(text: str) -> str:
+    """外部由来の文字列を、ファイル名の一部として使える形に整える。
+
+    禁止文字と制御文字を取り除き、前後の空白と末尾のピリオドを落とす。
+    予約名や長さの確認はしない（それは validate_filename の役目）。
+    """
+    s = _FORBIDDEN_RE.sub("", str(text))
+    s = s.strip()
+    s = s.rstrip(". ")
+    return s
+
+
+def is_reserved_name(name: str) -> bool:
+    """Windows の予約名か（拡張子の有無を問わない）。"""
+    stem = name.split(".", 1)[0].rstrip(" ")
+    return stem.upper() in _RESERVED
+
+
+def validate_filename(name: str) -> None:
+    """ファイル名1要素として安全か確かめる。だめなら UnsafePathError。"""
+    if not name or not name.strip():
+        raise UnsafePathError("ファイル名が空です。")
+    if name in (".", ".."):
+        raise UnsafePathError(f"ファイル名として使えません: {name}")
+    if _FORBIDDEN_RE.search(name):
+        raise UnsafePathError(f"ファイル名に使えない文字が含まれています: {name}")
+    if name != name.rstrip(". "):
+        raise UnsafePathError(f"ファイル名の末尾にピリオドや空白は使えません: {name}")
+    if name != name.lstrip(" "):
+        raise UnsafePathError(f"ファイル名の先頭に空白は使えません: {name}")
+    if is_reserved_name(name):
+        raise UnsafePathError(f"Windows の予約名のため使えません: {name}")
+    if _utf16_len(name) > MAX_COMPONENT_UTF16:
+        raise UnsafePathError(f"ファイル名が長すぎます（{_utf16_len(name)}文字）: {name[:40]}…")
+
+
+def make_output_dir(src_folder: str | os.PathLike, suffix: str) -> Path:
+    """src_folder の隣に「フォルダ名＋suffix」の新しいフォルダを作って返す。
+
+    既にあれば _2, _3 … と番号を付ける。既存フォルダは使わない（mkdir を exist_ok=False で
+    呼ぶので、確認と作成の間に別のものが作られても上書きしない）。
+    """
+    src = Path(src_folder).resolve()
+    if not src.is_dir():
+        raise UnsafePathError(f"フォルダが見つかりません: {src}")
+    return make_unique_dir(src.parent, src.name + suffix)
+
+
+def make_unique_dir(parent: str | os.PathLike, base: str) -> Path:
+    """parent の中に base という名前の新しいフォルダを作って返す。
+
+    既にあれば base_2, base_3 … と番号を付ける。既存フォルダは使わない。
+    """
+    validate_filename(base)
+    parent_p = Path(parent).resolve()
+    if not parent_p.is_dir():
+        raise UnsafePathError(f"フォルダが見つかりません: {parent_p}")
+    for n in range(1, 1000):
+        name = base if n == 1 else f"{base}_{n}"
+        candidate = parent_p / name
+        try:
+            candidate.mkdir()
+            return candidate
+        except FileExistsError:
+            continue
+    raise UnsafePathError("出力フォルダを作れません（同名のフォルダが多すぎます）。")
+
+
+def safe_output_path(out_dir: str | os.PathLike, name: str) -> Path:
+    """out_dir 直下の出力先パスを返す。安全でなければ UnsafePathError。
+
+    確かめること: ファイル名として安全か／out_dir の直下を指すか／パスが長すぎないか／
+    既に同名のファイルがないか（上書き禁止）。
+    """
+    validate_filename(name)
+    base = Path(out_dir).resolve()
+    dest = (base / name).resolve()
+    if dest.parent != base:
+        raise UnsafePathError(f"出力先が出力フォルダの外を指しています: {name}")
+    if len(str(dest)) > MAX_PATH_CHARS:
+        raise UnsafePathError(
+            f"保存先のパスが長すぎます（{len(str(dest))}文字）。"
+            "浅いフォルダで作業するか、標目を短くしてください。"
+        )
+    if dest.exists():
+        raise UnsafePathError(f"同名のファイルが既にあるため書き込みません: {name}")
+    return dest
+
+
+def open_new(dest: Path):
+    """新規ファイルとして開く。既に存在すれば FileExistsError（上書きしない）。"""
+    return open(dest, "xb")
+
+
+def copy_new(src: str | os.PathLike, dest: Path) -> None:
+    """src を dest へ新規作成でコピーする（上書きしない）。更新日時も引き継ぐ。"""
+    with open(src, "rb") as fsrc, open_new(dest) as fdst:
+        shutil.copyfileobj(fsrc, fdst)
+    shutil.copystat(src, dest)
+
+
+def save_pdf_new(doc, dest: Path, **save_kwargs) -> None:
+    """PyMuPDF の Document を dest へ新規作成で保存する（上書きしない）。"""
+    data = doc.tobytes(**save_kwargs)
+    with open_new(dest) as f:
+        f.write(data)
