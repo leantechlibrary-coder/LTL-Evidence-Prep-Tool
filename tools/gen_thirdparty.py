@@ -216,6 +216,9 @@ def build(site: Path) -> str:
         [(py.name, py.read_text(encoding="utf-8", errors="replace"))]))
     for key, name, lic, use, ver in PYTHON_C_LIBS:
         version = c_lib_version(ver)
+        if key == "zlib" and "zlib-ng" in version:
+            # Windows 版の Python は zlib 互換の zlib-ng を使う（ライセンスは同じ型、著作権表示が違う）
+            key, name = "zlib-ng", "zlib-ng"
         print(f"  {name}: {version or '（版は読めない）'}")   # ビルドのログで実際の版を確かめるため
         notes = [f"Python に同梱。このソフトでの用途：{use}"]
         if version:

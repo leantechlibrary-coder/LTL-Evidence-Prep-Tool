@@ -130,6 +130,6 @@ def test_every_python_c_lib_has_license_text():
     cb = _tool("check_bundle")
     keys = {k for k, *_ in gen.PYTHON_C_LIBS}
     assert keys == {v for v in cb.PYTHON_BINARIES.values() if v}
-    for k in keys:
+    for k in keys | {"zlib-ng"}:   # zlib-ng は Windows 版 Python の zlib（生成時に切り替える）
         text = (ROOT / "tools" / "license_texts" / f"{k}.txt").read_text(encoding="utf-8")
         assert text.startswith("出典: https://github.com/"), k

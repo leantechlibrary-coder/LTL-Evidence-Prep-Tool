@@ -187,6 +187,7 @@
   - 検査の一覧で `_zstd.pyd`（Python 3.14 で入った zstd 圧縮。zipfile が読み込む）を「第三者ライブラリを含まない」に分類していた。中に Zstandard が入っているので、ライセンス一覧に足した（BSD-3-Clause）。
   - Qt6Network.dll を引き込んでいたのは `qtuiotouchplugin`（ネットワーク越しのタッチ入力 TUIO を受け取るプラグイン。既定では読み込まれない）だった。不要なので spec で外し、Qt6Network.dll も外した。これで Qt の通信機能は exe に一切入らない。あわせて `opengl32sw.dll`（ソフトウェア OpenGL。約20MB。QtWidgets の画面は使わない）も外した。3つとも、入っていたら検査で止まるようにした。
   - 生成スクリプトが、検出した C ライブラリの版をログに出すようにした（Windows のビルドで実際の版を確かめるため）。
+  - その結果、Windows 版の Python の zlib は zlib-ng（"1.3.1.zlib-ng"）だった。ライセンスは同じ Zlib 型だが著作権表示が違うので、zlib-ng の原文を足し、検出した版に合わせて切り替えるようにした。OpenSSL 3.5.7・expat 2.8.1・mpdecimal 4.0.0・Zstandard 1.5.7 は Linux と同じ。
 - Linux で同じ spec を使って試しにビルドし、同梱モジュール・フォント・ライセンス文書の位置が想定どおりであること、exe が起動することを確かめた（Windows 用の確認ではない）。
 - アイコンは仮（`tools/make_placeholder_icons.py` で作った、紙2枚と「甲1」の絵）。正式な絵は Opuさんが用意して差し替える。Pillow はこのスクリプトだけで使い、依存には入れない。
 - マニフェストの DisplayName は「LTL 書証準備ツール」（APP_TITLE と一致をテストで確かめる）。Identity の Name・Publisher は Partner Center で予約してから置き換える。
