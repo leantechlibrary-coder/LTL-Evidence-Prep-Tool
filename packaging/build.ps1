@@ -12,6 +12,8 @@
 # 流れ: 依存をロックどおりに入れる → 第三者ライセンス一覧を作り直す → exe 化 → 中身を検査
 #       → 起動の確認 → MSIX のレイアウトを組む → makeappx → （任意で）署名
 $ErrorActionPreference = "Stop"
+# ここから動かす Python は UTF-8 で入出力する（英語版 Windows の既定 cp1252 では日本語を表示できない）
+$env:PYTHONUTF8 = "1"
 
 function Assert-ExitCode($what) {
   if ($LASTEXITCODE -ne 0) { throw "$what が失敗しました（終了コード $LASTEXITCODE）" }
