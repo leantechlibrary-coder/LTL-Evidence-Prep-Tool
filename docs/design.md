@@ -132,6 +132,8 @@ packaging/
 - 依存は pyproject.toml で完全固定し、uv.lock でハッシュまで固定する。
 - PyMuPDF は本体（pymupdf）ではなく pymupdf-lite を使う。本体は 2.x から onnxruntime・numpy 等のレイアウト解析用依存を引き込むため。
 - PyInstaller で exe 化し、MSIX に包む（移行元と同じ）。Python のバージョンを上げるときは、PyInstaller でのビルドが通ることまで確認する。
+- ビルドは `packaging/build.ps1` に一本化し、手元でも GitHub Actions でも同じものを使う（手順は `packaging/README-packaging.md`）。
+- ビルド時に exe の中身を検査する（`tools/check_bundle.py`）：入れない方針のモジュールがないこと、第三者ライセンス一覧で扱っていない部品がないこと。
 - 対象は Windows x64 のみ。ARM64 は依存ライブラリがそろってから検討する。
 - 3.15 への移行は 2027年前半〜半ばに行う。
 - 実装開始時の確認：PyQt6 など残りの依存が 3.14 の Windows x64 用ホイールを出しているか。

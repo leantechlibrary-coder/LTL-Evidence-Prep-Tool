@@ -19,6 +19,7 @@
 - 依存ライブラリはバージョンを固定する。新しい依存の追加は notes.md に理由を書いてから。
 - 処理（`core/`）は GUI から独立させ、pytest でテストする。
 - 依存を変えたら `tools/gen_thirdparty.py` で第三者ライセンス一覧を作り直す。Store に出す版は、ビルドする Windows 環境で作り直してから包む。
+- exe・MSIX のビルドは `packaging/build.ps1` だけで行う（手元も GitHub Actions も同じ）。exe の中身は `tools/check_bundle.py` で検査する。
 - Store に出す版には GitHub のタグ `v<版>` を打つ（「このソフトについて」のソースへのリンク先）。
 
 ## 記録ルール

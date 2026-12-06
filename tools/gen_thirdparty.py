@@ -42,6 +42,21 @@ WINDOWS_ENV = {
     "extra": "",
 }
 
+TEXTS = ROOT / "tools" / "license_texts"
+
+# Python に同梱され、このアプリが使う C のライブラリ（CPython の LICENSE.txt には含まれない）。
+# (キー, 表示名, ライセンス, 使う場面, 版を返す式)。原文は tools/license_texts/<キー>.txt。
+# exe に入っている C 拡張との対応は tools/check_bundle.py で確かめる。
+PYTHON_C_LIBS = (
+    ("openssl", "OpenSSL", "Apache-2.0", "AIとの HTTPS 通信（ssl, hashlib）", "ssl.OPENSSL_VERSION"),
+    ("expat", "Expat", "MIT", "XML の読み書き（xlsx・docx）", "pyexpat.EXPAT_VERSION"),
+    ("libffi", "libffi", "MIT", "Windows 資格情報マネージャーの呼び出し（ctypes）", ""),
+    ("zlib", "zlib", "Zlib", "zip の読み書き（xlsx・docx）", "zlib.ZLIB_RUNTIME_VERSION"),
+    ("bzip2", "bzip2", "bzip2-1.0.6", "zip の読み書き（標準ライブラリの zipfile が読み込む）", ""),
+    ("xz", "liblzma（XZ Utils）", "0BSD", "zip の読み書き（標準ライブラリの zipfile が読み込む）", ""),
+    ("mpdecimal", "mpdecimal", "BSD-2-Clause", "十進数演算（標準ライブラリの decimal。openpyxl 等が読み込む）", "decimal.__libmpdec_version__"),
+)
+
 LICENSE_FILE = re.compile(r"^(LICEN[CS]E|COPYING|NOTICE)", re.IGNORECASE)
 RULE = "=" * 78
 
@@ -135,6 +150,17 @@ def python_license() -> Path:
     raise SystemExit("Python 本体のライセンス文書（LICENSE.txt）が見つかりません。")
 
 
+def c_lib_version(expr: str) -> str:
+    """ビルドに使う Python に入っている版を読む。読めなければ空。"""
+    if not expr:
+        return ""
+    mod, _, attr = expr.partition(".")
+    try:
+        return str(getattr(__import__(mod), attr))
+    except (ImportError, AttributeError):
+        return ""
+
+
 def section(title: str, lines: list[str], body_files: list[tuple[str, str]]) -> str:
     out = [RULE, title, RULE, *lines, ""]
     for label, text in body_files:
@@ -169,6 +195,8 @@ def build(site: Path) -> str:
         "",
         f"  Python {sys.version.split()[0]}  ―  Python Software Foundation License",
     ]
+    for key, name, lic, _use, _ver in PYTHON_C_LIBS:
+        head.append(f"    （Python に同梱）{name}  ―  {lic}")
     for d in dists:
         head.append(f"  {d.name} {d.version}  ―  {d.license}")
     head += [
@@ -183,6 +211,13 @@ def build(site: Path) -> str:
         f"Python {sys.version.split()[0]}",
         ["https://www.python.org/"],
         [(py.name, py.read_text(encoding="utf-8", errors="replace"))]))
+    for key, name, lic, use, ver in PYTHON_C_LIBS:
+        version = c_lib_version(ver)
+        notes = [f"Python に同梱。このソフトでの用途：{use}"]
+        if version:
+            notes.append(f"ビルドに使った Python に入っている版：{version}")
+        parts.append(section(f"{name}  ({lic})", notes,
+                             [("LICENSE", (TEXTS / f"{key}.txt").read_text(encoding="utf-8"))]))
     for d in dists:
         notes = [d.url] if d.url else []
         key = normalize(d.name)
