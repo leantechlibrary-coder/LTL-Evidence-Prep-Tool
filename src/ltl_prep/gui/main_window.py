@@ -9,6 +9,8 @@ from PyQt6.QtWidgets import (
 )
 
 from .. import __version__
+from ..credentials import KeyStore
+from .settings_store import AppSettings
 from .pages.base import Page
 from .pages.rename import RenamePage
 from .pages.schedule import SchedulePage
@@ -36,8 +38,12 @@ NAV_LABELS = {
 
 
 class MainWindow(QMainWindow):
-    def __init__(self):
+    def __init__(self, settings: AppSettings | None = None, keys: KeyStore | None = None):
         super().__init__()
+        # 画面どうしで共有するもの。テストでは差し替える
+        self.settings = settings if settings is not None else AppSettings()
+        self.keys = keys if keys is not None else KeyStore()
+        self.context = {"settings": self.settings, "keys": self.keys}
         self.setWindowTitle(APP_TITLE)
         self.resize(980, 680)
         self.setMinimumSize(760, 520)
@@ -61,15 +67,17 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(central)
 
         for key, cls in STEP_PAGES:
-            self._add_page(key, cls())
+            self._add_page(key, cls(context=self.context))
         self._add_separator()
-        self._add_page("settings", SettingsPage())
+        self._add_page("settings", SettingsPage(context=self.context))
 
         # 段階の受け渡し：ある画面の出力を次の画面の入力にする
         keys = [k for k, _ in STEP_PAGES]
         for here, nxt in zip(keys, keys[1:]):
             self.pages[here].forward_requested.connect(
-                lambda folder, nxt=nxt: self.forward(nxt, folder))
+                lambda folder, extra, nxt=nxt: self.forward(nxt, folder, extra))
+        for page in self.pages.values():
+            page.open_settings.connect(lambda: self.show_page("settings"))
 
         self.runner.busy_changed.connect(self._on_busy)
         self.nav.currentRowChanged.connect(self._on_nav)
@@ -104,9 +112,9 @@ class MainWindow(QMainWindow):
         w = self.stack.currentWidget()
         return next(k for k, p in self.pages.items() if p is w)
 
-    def forward(self, key: str, folder: str) -> None:
-        """前の段階の出力フォルダを持って、次の画面へ移る。"""
-        self.pages[key].accept_input(folder)
+    def forward(self, key: str, folder: str, schedule_file: str = "") -> None:
+        """前の段階の出力を持って、次の画面へ移る。"""
+        self.pages[key].accept_input(folder, schedule_file)
         self.show_page(key)
 
     # --- 処理中の扱い ---
@@ -116,6 +124,13 @@ class MainWindow(QMainWindow):
             page.refresh()
 
     def closeEvent(self, e):  # noqa: N802
+        if any(p.has_unsaved() for p in self.pages.values()):
+            ans = QMessageBox.question(
+                self, APP_TITLE,
+                "証拠説明書の入力をまだ書き出していません。終了すると入力は消えます。終了しますか？")
+            if ans != QMessageBox.StandardButton.Yes:
+                e.ignore()
+                return
         if self.runner.busy:
             ans = QMessageBox.question(
                 self, APP_TITLE,
@@ -125,4 +140,5 @@ class MainWindow(QMainWindow):
                 return
         for page in self.pages.values():
             page.shutdown()
+        self.keys.clear_memory()   # 起動中だけ持っていたキー（Bedrock の短期キー等）を消す
         e.accept()

@@ -37,13 +37,17 @@ class Page(QWidget):
     NEXT_LABEL = ""
     BODY_EXPANDS = False   # True なら本文を画面の高さいっぱいに広げる（一覧を置く画面）
 
-    forward_requested = pyqtSignal(str)   # 次の段階へ渡すフォルダ
+    forward_requested = pyqtSignal(str, str)   # 次の段階へ渡すフォルダ, 証拠説明書ファイル（なければ ""）
+    open_settings = pyqtSignal()               # 設定画面を開く
     status_message = pyqtSignal(str)      # ステータスバーへの表示
 
-    def __init__(self, parent: QWidget | None = None):
+    def __init__(self, parent: QWidget | None = None, context: dict | None = None):
         super().__init__(parent)
         self.setObjectName("pageArea")
+        self.context = context or {}   # 画面どうしで共有するもの（keys: KeyStore, settings: AppSettings）
         self._last_output = ""
+        self._forward_folder = ""
+        self._forward_extra = ""
         self.runner: JobRunner | None = None   # メイン画面が設定する
 
         outer = QVBoxLayout(self)
@@ -128,8 +132,12 @@ class Page(QWidget):
     def run(self) -> None:
         pass
 
-    def accept_input(self, folder: str) -> None:
-        """前の段階の出力フォルダを受け取る。既定では何もしない。"""
+    def accept_input(self, folder: str, schedule_file: str = "") -> None:
+        """前の段階の出力を受け取る。既定では何もしない。"""
+
+    def has_unsaved(self) -> bool:
+        """書き出していない入力があるか（終了時の確認に使う）。"""
+        return False
 
     def shutdown(self) -> None:
         """アプリの終了時に呼ぶ。動いている描画などを止める。"""
@@ -179,8 +187,12 @@ class Page(QWidget):
         self.error.setText(message)
         self.error.show()
 
-    def show_result(self, message: str, output_dir: str | Path | None = None) -> None:
+    def show_result(self, message: str, output_dir: str | Path | None = None,
+                    forward_folder: str | Path | None = None, forward_extra: str | Path | None = None) -> None:
+        """結果欄を出す。forward_* を省くと、出力フォルダをそのまま次の段階へ渡す。"""
         self._last_output = str(output_dir) if output_dir else ""
+        self._forward_folder = str(forward_folder) if forward_folder else self._last_output
+        self._forward_extra = str(forward_extra) if forward_extra else ""
         self.result_label.setText(message)
         self.open_button.setVisible(bool(self._last_output))
         self.next_button.setVisible(bool(self.NEXT_LABEL and self._last_output))
@@ -201,4 +213,4 @@ class Page(QWidget):
 
     def _forward(self) -> None:
         if self._last_output:
-            self.forward_requested.emit(self._last_output)
+            self.forward_requested.emit(self._forward_folder, self._forward_extra)

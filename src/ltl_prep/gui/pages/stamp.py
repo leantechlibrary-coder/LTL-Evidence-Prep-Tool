@@ -307,7 +307,7 @@ class StampPage(Page):
         if self.list.count():
             self.list.setCurrentRow(0)
 
-    def accept_input(self, folder: str) -> None:
+    def accept_input(self, folder: str, schedule_file: str = "") -> None:
         if self.folder.path() and os.path.normpath(folder) == self.folder.path():
             self._on_folder_changed(self.folder.path())   # 同じフォルダでも読み直す
         else:
