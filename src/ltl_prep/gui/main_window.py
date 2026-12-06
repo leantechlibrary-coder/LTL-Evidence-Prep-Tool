@@ -123,4 +123,6 @@ class MainWindow(QMainWindow):
             if ans != QMessageBox.StandardButton.Yes:
                 e.ignore()
                 return
+        for page in self.pages.values():
+            page.shutdown()
         e.accept()

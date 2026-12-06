@@ -55,7 +55,7 @@ class NoteBox(QFrame):
         self.label.setText(text)
 
 
-def _local_paths(mime) -> list[str]:
+def local_paths(mime) -> list[str]:
     """ドロップされたもののうち、自PC内のパスだけを返す（URL等は受け付けない）。"""
     if not mime.hasUrls():
         return []
@@ -131,14 +131,14 @@ class PathPicker(QWidget):
 
     # --- ドラッグ＆ドロップ ---
     def dragEnterEvent(self, e):  # noqa: N802 (Qt の名前)
-        paths = _local_paths(e.mimeData())
+        paths = local_paths(e.mimeData())
         if len(paths) == 1 and self.accepts(paths[0]):
             e.acceptProposedAction()
         else:
             e.ignore()
 
     def dropEvent(self, e):  # noqa: N802
-        paths = _local_paths(e.mimeData())
+        paths = local_paths(e.mimeData())
         if len(paths) == 1 and self.set_path(paths[0]):
             e.acceptProposedAction()
         else:
