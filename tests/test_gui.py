@@ -681,3 +681,154 @@ def test_send_confirm_dialog_lists_files(app, tmp_path):
     assert dlg.preview.pixmap() is not None and not dlg.preview.pixmap().isNull()
     dlg_local = SendConfirmDialog(None, "ollama", "gemma3", [("甲001", str(d / "甲001.pdf"))])
     assert dlg_local.send_button.text() == "読み取る"
+
+
+# --- ファイル名変換 -----------------------------------------------------------------
+
+def _rename_folder(tmp_path):
+    from conftest import make_pdf
+    d = tmp_path / "番号付"
+    d.mkdir()
+    for n in ("甲001-1.pdf", "甲001-2.pdf", "甲002.pdf", "甲003.pdf"):
+        make_pdf(d / n, text=n)
+    return d
+
+
+def _status_column(page):
+    return [page.table.item(r, 4).text() for r in range(page.table.rowCount())]
+
+
+def test_rename_page_preview_from_paste(app, win, tmp_path):
+    page = win.pages["rename"]
+    page.folder.set_path(str(_rename_folder(tmp_path)))
+    page.text.setPlainText("号証\t標目\n甲1-1~2\t請求書\n甲2\t領収書\n甲2\t重複\n甲9\t写真")
+    page._timer.stop()
+    page.refresh_preview()
+    assert [page.table.item(r, 0).text() for r in range(page.table.rowCount())] == \
+        ["甲001-1~2", "甲002", "甲002", "甲009", "甲003"]
+    assert _status_column(page) == ["結合する", "名前を変える", "重複", "PDFなし", "対象外"]
+    assert "書き出し 2件" in page.summary.text() and "要確認 2件" in page.summary.text()
+    assert page.run_button.isEnabled()
+
+
+def test_rename_page_needs_both_inputs(app, win, tmp_path):
+    page = win.pages["rename"]
+    page.folder.set_path(str(_rename_folder(tmp_path)))
+    assert not page.run_button.isEnabled()
+    assert "両方がそろう" in page.summary.text()
+
+
+def test_rename_page_folder_warnings(app, win, tmp_path):
+    from conftest import make_pdf
+    page = win.pages["rename"]
+    empty = tmp_path / "空"
+    empty.mkdir()
+    page.folder.set_path(str(empty))
+    assert not page.folder_warn.isHidden() and "PDFがありません" in page.folder_warn.text()
+    raw = tmp_path / "番号なし"
+    raw.mkdir()
+    make_pdf(raw / "スキャン.pdf")
+    page.folder.set_path(str(raw))
+    assert "番号を付けていなければ" in page.folder_warn.text()
+
+
+def test_rename_page_reads_schedule_file(app, win, tmp_path):
+    import openpyxl
+    page = win.pages["rename"]
+    page.folder.set_path(str(_rename_folder(tmp_path)))
+    xlsx = tmp_path / "説明書.xlsx"
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["号証", "標目"])
+    ws.append(["甲2", "領収書"])
+    wb.save(xlsx)
+    page.schedule_file.set_path(str(xlsx))
+    assert page.text.toPlainText() == "甲2\t領収書"
+    assert _status_column(page)[0] == "名前を変える"
+    bad = tmp_path / "壊れ.xlsx"
+    bad.write_bytes(b"not a zip")
+    page.schedule_file.set_path(str(bad))
+    assert not page.error.isHidden() and "読み込めませんでした" in page.error.text()
+
+
+def test_rename_page_end_to_end(app, win, tmp_path):
+    d = _rename_folder(tmp_path)
+    before = sorted(p.name for p in d.iterdir())
+    page = win.pages["rename"]
+    page.folder.set_path(str(d))
+    page.text.setPlainText("甲1-1~2\t請求書\n甲2\t領収書")
+    page._timer.stop()
+    page.refresh_preview()
+    page.run_button.click()
+    _wait_idle(app, win.runner)
+    assert page.error.isHidden(), page.error.text()
+    out = __import__("pathlib").Path(page.last_output())
+    assert sorted(p.name for p in out.iterdir()) == ["甲001-1~2 請求書.pdf", "甲002 領収書.pdf"]
+    assert sorted(p.name for p in d.iterdir()) == before
+    assert page.next_button.isHidden()
+
+
+# --- 4つの画面を通しで ---------------------------------------------------------------
+
+def test_full_workflow_split_to_submission(app, win, tmp_path, monkeypatch):
+    """分割 → 番号付与 → 証拠説明書（AIは偽物）→ ファイル名変換 を「次へ」でつないで通す。"""
+    import json
+    from pathlib import Path
+    from conftest import make_pdf
+    from ltl_prep.ai import batch
+
+    src = tmp_path / "スキャン束.pdf"
+    make_pdf(src, pages=5, text="頁")
+    before = src.read_bytes()
+
+    split_page = win.pages["split"]
+    split_page.source.set_path(str(src))
+    _wait_thumbs(app, split_page.grid)
+    for m in (1, 2, 4):            # 1 / 2 / 3-4 / 5 ページの4ファイル
+        split_page.grid.toggle(m)
+    split_page.run_button.click()
+    _wait_idle(app, win.runner)
+    split_page.next_button.click()
+
+    stamp_page = win.pages["stamp"]
+    assert win.current_key() == "stamp" and stamp_page.list.count() == 4
+    _select(stamp_page, 2)
+    stamp_page._set_branch(True)   # 2件目と3件目を 甲002-1 / 甲002-2 に
+    stamp_page.run_button.click()
+    _wait_idle(app, win.runner)
+    assert stamp_page.error.isHidden(), stamp_page.error.text()
+    stamp_page.next_button.click()
+
+    sched = win.pages["schedule"]
+    assert win.current_key() == "schedule"
+    assert [sched.cell(r, "evidence_number") for r in range(sched.table.rowCount())] == \
+        ["甲001", "甲002-1", "甲002-2", "甲003"]
+    titles = iter(["契約書", "写真", "写真", "通知書"])
+
+    def fake_send(*a, **k):
+        body = {"title": next(titles), "author": "甲野", "date": "2025年1月10日", "purpose": "事実"}
+        return {"content": [{"type": "text", "text": json.dumps(body, ensure_ascii=False)}]}
+    orig = batch.read_fields
+    monkeypatch.setattr(batch, "read_fields", lambda *a, **k: orig(*a, send=fake_send, **k))
+    sched.start_ai([0, 1, 2, 3], "anthropic", "claude-sonnet-5-5", "k")
+    _wait_idle(app, win.runner)
+    sched.run_button.click()
+    _wait_idle(app, win.runner)
+    assert sched.error.isHidden(), sched.error.text()
+    sched.next_button.click()
+
+    ren = win.pages["rename"]
+    assert win.current_key() == "rename"
+    assert ren.text.toPlainText().splitlines() == \
+        ["甲001\t契約書", "甲002-1\t写真", "甲002-2\t写真", "甲003\t通知書"]
+    # 枝番の2件を1つにまとめたいときは、ここで号証を範囲表記に直す
+    ren.text.setPlainText("甲001\t契約書\n甲002-1~2\t写真\n甲003\t通知書")
+    ren._timer.stop()
+    ren.refresh_preview()
+    ren.run_button.click()
+    _wait_idle(app, win.runner)
+    assert ren.error.isHidden(), ren.error.text()
+    out = Path(ren.last_output())
+    assert sorted(p.name for p in out.iterdir()) == \
+        ["甲001 契約書.pdf", "甲002-1~2 写真.pdf", "甲003 通知書.pdf"]
+    assert src.read_bytes() == before

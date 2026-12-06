@@ -216,3 +216,13 @@ def test_source_read_unsupported_and_missing(tmp_path):
         RI.read_records(str(txt))
     with pytest.raises(ValueError):
         RI.read_records(str(tmp_path / "no_such.xlsx"))
+
+
+def test_skipped_pdfs_are_in_kosho_order(tmp_path):
+    from conftest import make_pdf
+    from ltl_prep.core.rename import STATUS_NOT_IN_TEMPLATE, build_plan
+    for n in ("甲010.pdf", "甲002.pdf", "甲001-2.pdf", "甲001-1.pdf", "乙001.pdf"):
+        make_pdf(tmp_path / n)
+    plans = build_plan(str(tmp_path), [("甲99", "x")])
+    skipped = [p.current_name for p in plans if p.status == STATUS_NOT_IN_TEMPLATE]
+    assert skipped == ["甲001-1.pdf", "甲001-2.pdf", "甲002.pdf", "甲010.pdf", "乙001.pdf"]

@@ -192,7 +192,11 @@ def build_plan(folder: str, records: list[tuple[str, str]]) -> list[Plan]:
         plans.append(Plan(STATUS_RENAME, kosho, hyoumoku, path, current_name, new_name))
 
     # テンプレに無いPDF = 対象外（結合に消費された枝番は matched 済みなので出ない）
-    for key, (kosho, path) in pdf_map.items():
+    # 号証の順に並べる（フォルダの読み取り順に左右されないように）
+    # 種別は甲乙丙丁の順（文字コード順だと乙が甲より前になる）
+    order = {s: i for i, s in enumerate("甲乙丙丁")}
+    for key, (kosho, path) in sorted(pdf_map.items(),
+                                     key=lambda kv: (order.get(kv[0][0], 9), kv[0][1], kv[0][2], kv[0][3] or 0)):
         if key not in matched_keys:
             plans.append(Plan(STATUS_NOT_IN_TEMPLATE, kosho, "", path, os.path.basename(path), None))
 
