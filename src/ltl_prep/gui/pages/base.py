@@ -35,6 +35,7 @@ class Page(QWidget):
     LEAD = ""
     RUN_LABEL = ""
     NEXT_LABEL = ""
+    BODY_EXPANDS = False   # True なら本文を画面の高さいっぱいに広げる（一覧を置く画面）
 
     forward_requested = pyqtSignal(str)   # 次の段階へ渡すフォルダ
     status_message = pyqtSignal(str)      # ステータスバーへの表示
@@ -69,8 +70,11 @@ class Page(QWidget):
 
         self.body = QVBoxLayout()
         self.body.setSpacing(10)
-        lay.addLayout(self.body)
-        lay.addStretch(1)
+        if self.BODY_EXPANDS:
+            lay.addLayout(self.body, 1)
+        else:
+            lay.addLayout(self.body)
+            lay.addStretch(1)
 
         # 結果欄（処理が終わるまで隠す）
         self.result_panel = QFrame()
@@ -126,6 +130,9 @@ class Page(QWidget):
 
     def accept_input(self, folder: str) -> None:
         """前の段階の出力フォルダを受け取る。既定では何もしない。"""
+
+    def shutdown(self) -> None:
+        """アプリの終了時に呼ぶ。動いている描画などを止める。"""
 
     # --- 共通の振る舞い ---
     def refresh(self) -> None:

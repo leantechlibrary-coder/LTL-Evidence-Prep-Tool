@@ -72,3 +72,61 @@ def test_split_rejects_bad_split_point_before_creating_folder(tmp_path):
 def test_split_missing_file(tmp_path):
     with pytest.raises(ValueError):
         split.split_pdf(str(tmp_path / "none.pdf"), [1])
+
+
+# --- 画面用の関数 ---
+
+def test_inspect_pdf_returns_page_sizes(tmp_path):
+    from ltl_prep.core.split import inspect_pdf
+    src = tmp_path / "束.pdf"
+    make_pdf(src, pages=3)
+    sizes = inspect_pdf(str(src))
+    assert len(sizes) == 3 and sizes[0] == (595, 842)
+
+
+def test_inspect_pdf_rejects_non_pdf(tmp_path):
+    import pytest
+    from ltl_prep.core.split import inspect_pdf
+    bad = tmp_path / "x.pdf"
+    bad.write_bytes(b"not a pdf")
+    with pytest.raises(ValueError):
+        inspect_pdf(str(bad))
+    with pytest.raises(ValueError):
+        inspect_pdf(str(tmp_path / "none.pdf"))
+
+
+def test_inspect_pdf_rejects_password(tmp_path):
+    import pymupdf
+    import pytest
+    from ltl_prep.core.split import inspect_pdf
+    src = tmp_path / "pw.pdf"
+    doc = pymupdf.open()
+    doc.new_page()
+    doc.save(str(src), encryption=pymupdf.PDF_ENCRYPT_AES_256, user_pw="u", owner_pw="o")
+    doc.close()
+    with pytest.raises(ValueError, match="パスワード"):
+        inspect_pdf(str(src))
+
+
+def test_iter_thumbnails_sizes_and_stop(tmp_path):
+    from ltl_prep.core.split import MAX_THUMB_WIDTH, iter_thumbnails
+    src = tmp_path / "束.pdf"
+    make_pdf(src, pages=4)
+    out = list(iter_thumbnails(str(src), 100))
+    assert [o[0] for o in out] == [0, 1, 2, 3]
+    i, w, h, stride, data = out[0]
+    assert w == 100 and h > w and len(data) == stride * h
+    # 中止
+    calls = iter([False, False, True])
+    assert len(list(iter_thumbnails(str(src), 100, lambda: next(calls)))) == 2
+    # 幅の上限
+    assert next(iter_thumbnails(str(src), 99999))[1] == MAX_THUMB_WIDTH
+
+
+def test_iter_thumbnails_does_not_modify_source(tmp_path):
+    from ltl_prep.core.split import iter_thumbnails
+    src = tmp_path / "束.pdf"
+    make_pdf(src, pages=2)
+    before = src.read_bytes()
+    list(iter_thumbnails(str(src), 80))
+    assert src.read_bytes() == before

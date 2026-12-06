@@ -82,3 +82,55 @@ def split_pdf(src: str, split_starts) -> SplitResult:
             files.append(name)
 
     return SplitResult(output_dir=str(out_dir), files=files, ranges=ranges)
+
+
+# --- 画面用：ページの情報と縮小画像 --------------------------------------------
+
+MAX_THUMB_WIDTH = 600   # 縮小画像の幅の上限（画素）。画面側の指定がおかしくても大きくしすぎない
+
+
+def _open_checked(src_p: Path):
+    doc = pymupdf.open(str(src_p))
+    if doc.needs_pass or doc.is_encrypted:
+        doc.close()
+        raise ValueError("パスワードで保護されたPDFのため処理できません。")
+    if doc.page_count < 1:
+        doc.close()
+        raise ValueError("ページがないPDFです。")
+    return doc
+
+
+def inspect_pdf(src: str) -> list[tuple[float, float]]:
+    """各ページの幅と高さ（ポイント）を返す。読めないPDFは ValueError。
+
+    画面で縮小画像を描く前に、ページ数と縦横比を知るために使う。
+    """
+    src_p = Path(src).resolve()
+    if not src_p.is_file():
+        raise ValueError(f"ファイルが見つかりません: {src_p}")
+    try:
+        doc = _open_checked(src_p)
+    except ValueError:
+        raise   # パスワード付き・0ページ（文面はそのまま出す）
+    except Exception as exc:  # PyMuPDF の読み込み失敗
+        raise ValueError(f"PDFとして読み込めませんでした: {src_p.name}") from exc
+    with doc:
+        return [(p.rect.width, p.rect.height) for p in doc]
+
+
+def iter_thumbnails(src: str, width: int, should_stop=lambda: False):
+    """各ページの縮小画像を順に返す。
+
+    返す値: (ページ番号0始まり, 幅, 高さ, 1行のバイト数, RGBの画素バイト列)
+    should_stop() が True を返したら途中でやめる（別のPDFを選び直したときなど）。
+    """
+    width = max(16, min(int(width), MAX_THUMB_WIDTH))
+    src_p = Path(src).resolve()
+    with _open_checked(src_p) as doc:
+        for i, page in enumerate(doc):
+            if should_stop():
+                return
+            zoom = width / page.rect.width if page.rect.width > 0 else 1.0
+            pix = page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), alpha=False,
+                                  colorspace=pymupdf.csRGB)
+            yield i, pix.width, pix.height, pix.stride, bytes(pix.samples)

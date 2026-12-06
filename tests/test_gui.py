@@ -211,3 +211,95 @@ def test_startup_makes_no_network_connection(app, monkeypatch):
         app.processEvents()
     w.close()
     assert calls == []
+
+
+# --- PDF分割の画面 ---------------------------------------------------------------
+
+def _wait_thumbs(app, grid, timeout=5.0):
+    import time
+    end = time.monotonic() + timeout
+    while grid.is_loading() and time.monotonic() < end:
+        app.processEvents()
+        time.sleep(0.01)
+    app.processEvents()
+
+
+def test_describe_ranges():
+    from ltl_prep.gui.pages.split import MAX_RANGES_SHOWN, describe_ranges
+    assert describe_ranges([(0, 1), (2, 2), (3, 9)]) == "3個のファイルに分けます：1〜2 / 3 / 4〜10（ページ）"
+    many = [(i, i) for i in range(MAX_RANGES_SHOWN + 3)]
+    assert describe_ranges(many).endswith("…ほか3件（ページ）")
+
+
+def test_split_page_end_to_end(app, win, tmp_path):
+    from conftest import make_pdf
+    src = tmp_path / "束.pdf"
+    make_pdf(src, pages=5, text="頁")
+    before = src.read_bytes()
+    page = win.pages["split"]
+    assert not page.run_button.isEnabled()
+
+    assert page.source.set_path(str(src))
+    _wait_thumbs(app, page.grid)
+    assert page.grid.page_count() == 5
+    from PyQt6.QtCore import Qt
+    assert all(page.grid.item(i).data(Qt.ItemDataRole.DecorationRole) is not None for i in range(5))
+    assert not page.run_button.isEnabled()          # 区切りがないうちは押せない
+
+    page.grid.toggle(0)                              # 1ページ目は区切れない
+    assert page.grid.marks == set()
+    page.grid.toggle(2)
+    page.grid.toggle(4)
+    page.grid.toggle(4)                              # 2回で解除
+    assert page.grid.marks == {2}
+    assert page.grid.file_number(1) == 1 and page.grid.file_number(3) == 2
+    assert "2個のファイル" in page.summary.text()
+    assert page.run_button.isEnabled()
+
+    page.run_button.click()
+    _wait_idle(app, win.runner)
+    assert page.error.isHidden(), page.error.text()
+    out = page.last_output()
+    files = sorted(p.name for p in __import__("pathlib").Path(out).iterdir())
+    assert files == ["束_001.pdf", "束_002.pdf"]
+    assert src.read_bytes() == before                # 元のPDFは変わらない
+
+    page.next_button.click()
+    assert win.current_key() == "stamp"
+    assert win.pages["stamp"].folder.path() == os.path.normpath(out)
+
+
+def test_split_page_rejects_unreadable_pdf(app, win, tmp_path):
+    bad = tmp_path / "壊れ.pdf"
+    bad.write_bytes(b"not a pdf")
+    page = win.pages["split"]
+    page.source.set_path(str(bad))
+    assert not page.error.isHidden() and "読み込めません" in page.error.text()
+    assert page.grid.page_count() == 0 and not page.run_button.isEnabled()
+
+
+def test_split_page_reload_resets_marks(app, win, tmp_path):
+    from conftest import make_pdf
+    a, b = tmp_path / "a.pdf", tmp_path / "b.pdf"
+    make_pdf(a, pages=4)
+    make_pdf(b, pages=2)
+    page = win.pages["split"]
+    page.source.set_path(str(a))
+    page.grid.toggle(3)
+    page.source.set_path(str(b))                     # 描画の途中で選び直しても止まる
+    _wait_thumbs(app, page.grid)
+    assert page.grid.page_count() == 2 and page.grid.marks == set()
+
+
+def test_split_page_keyboard_toggle(app, win, tmp_path):
+    from conftest import make_pdf
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtTest import QTest
+    src = tmp_path / "k.pdf"
+    make_pdf(src, pages=3)
+    page = win.pages["split"]
+    page.source.set_path(str(src))
+    _wait_thumbs(app, page.grid)
+    page.grid.setCurrentRow(1)
+    QTest.keyClick(page.grid, Qt.Key.Key_Space)
+    assert page.grid.marks == {1}
