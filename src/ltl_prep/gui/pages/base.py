@@ -1,0 +1,197 @@
+"""各画面の共通の枠。
+
+見出し・説明 → 本文（各画面が中身を入れる）→ 結果欄 → 実行ボタン、の並びにそろえる。
+処理が終わったら結果欄に出力先を出し、次の段階へその出力を渡せるようにする。
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from PyQt6.QtCore import Qt, QUrl, pyqtSignal
+from PyQt6.QtGui import QDesktopServices
+from PyQt6.QtWidgets import (
+    QFrame, QHBoxLayout, QLabel, QProgressBar, QPushButton, QScrollArea,
+    QVBoxLayout, QWidget,
+)
+
+from ..widgets import error_label, primary_button, sub_label
+from ..worker import Job, JobRunner
+
+
+class Page(QWidget):
+    """1つの機能の画面。
+
+    サブクラスで設定するもの:
+      TITLE, LEAD     見出しと説明
+      RUN_LABEL       実行ボタンの文言（空なら実行ボタンを出さない）
+      NEXT_LABEL      結果欄の「次へ」ボタンの文言（空なら出さない）
+      build_body()    本文の部品を self.body に足す
+      run()           実行ボタンが押されたときの処理
+      accept_input()  前の段階から出力フォルダを受け取る
+    """
+
+    TITLE = ""
+    LEAD = ""
+    RUN_LABEL = ""
+    NEXT_LABEL = ""
+
+    forward_requested = pyqtSignal(str)   # 次の段階へ渡すフォルダ
+    status_message = pyqtSignal(str)      # ステータスバーへの表示
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setObjectName("pageArea")
+        self._last_output = ""
+        self.runner: JobRunner | None = None   # メイン画面が設定する
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        inner = QWidget()
+        inner.setObjectName("pageArea")
+        scroll.setWidget(inner)
+        outer.addWidget(scroll, 1)
+
+        lay = QVBoxLayout(inner)
+        lay.setContentsMargins(28, 22, 28, 16)
+        lay.setSpacing(12)
+
+        title = QLabel(self.TITLE)
+        title.setObjectName("pageTitle")
+        lay.addWidget(title)
+        if self.LEAD:
+            lay.addWidget(sub_label(self.LEAD))
+
+        self.body = QVBoxLayout()
+        self.body.setSpacing(10)
+        lay.addLayout(self.body)
+        lay.addStretch(1)
+
+        # 結果欄（処理が終わるまで隠す）
+        self.result_panel = QFrame()
+        self.result_panel.setObjectName("panel")
+        rp = QHBoxLayout(self.result_panel)
+        rp.setContentsMargins(12, 8, 12, 8)
+        self.result_label = QLabel()
+        self.result_label.setWordWrap(True)
+        self.result_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.open_button = QPushButton("出力フォルダを開く")
+        self.open_button.clicked.connect(self._open_output)
+        self.next_button = QPushButton(self.NEXT_LABEL)
+        self.next_button.clicked.connect(self._forward)
+        self.next_button.setVisible(bool(self.NEXT_LABEL))
+        rp.addWidget(self.result_label, 1)
+        rp.addWidget(self.open_button)
+        rp.addWidget(self.next_button)
+        self.result_panel.hide()
+        lay.addWidget(self.result_panel)
+
+        self.error = error_label()
+        self.error.hide()
+        lay.addWidget(self.error)
+
+        # 下部の操作列
+        footer = QFrame()
+        footer.setObjectName("footer")
+        fl = QHBoxLayout(footer)
+        fl.setContentsMargins(28, 10, 28, 10)
+        self.progress = QProgressBar()
+        self.progress.hide()
+        fl.addWidget(self.progress, 1)
+        fl.addStretch(0)
+        self.run_button = primary_button(self.RUN_LABEL or "実行")
+        self.run_button.clicked.connect(self._on_run_clicked)
+        self.run_button.setVisible(bool(self.RUN_LABEL))
+        fl.addWidget(self.run_button)
+        outer.addWidget(footer)
+        footer.setVisible(bool(self.RUN_LABEL))
+
+        self.build_body()
+        self.refresh()
+
+    # --- サブクラスが実装するもの ---
+    def build_body(self) -> None:
+        pass
+
+    def can_run(self) -> bool:
+        return False
+
+    def run(self) -> None:
+        pass
+
+    def accept_input(self, folder: str) -> None:
+        """前の段階の出力フォルダを受け取る。既定では何もしない。"""
+
+    # --- 共通の振る舞い ---
+    def refresh(self) -> None:
+        """入力が変わったら呼ぶ。実行ボタンの有効・無効を更新する。"""
+        busy = self.runner is not None and self.runner.busy
+        self.run_button.setEnabled(not busy and self.can_run())
+
+    def set_busy(self, busy: bool) -> None:
+        self.progress.setVisible(busy)
+        if busy:
+            self.progress.setRange(0, 0)   # 件数が分かるまでは動く表示
+            self.clear_messages()
+        self.refresh()
+
+    def start_job(self, job: Job, on_done) -> bool:
+        """処理を別スレッドで始める。終わったら on_done(戻り値) を呼ぶ。失敗は画面に出す。"""
+        if self.runner is None:
+            raise RuntimeError("runner が設定されていません")
+
+        def done(result):
+            self.set_busy(False)
+            on_done(result)
+
+        def failed(message: str):
+            self.set_busy(False)
+            self.show_error(message)
+
+        self.set_busy(True)
+        started = self.runner.start(job, done, failed, self.set_progress)
+        if not started:
+            self.set_busy(False)
+            self.show_error("ほかの処理が終わるまでお待ちください。")
+        return started
+
+    def set_progress(self, done: int, total: int) -> None:
+        self.progress.setRange(0, max(total, 1))
+        self.progress.setValue(done)
+
+    def clear_messages(self) -> None:
+        self.error.hide()
+        self.result_panel.hide()
+
+    def show_error(self, message: str) -> None:
+        self.error.setText(message)
+        self.error.show()
+
+    def show_result(self, message: str, output_dir: str | Path | None = None) -> None:
+        self._last_output = str(output_dir) if output_dir else ""
+        self.result_label.setText(message)
+        self.open_button.setVisible(bool(self._last_output))
+        self.next_button.setVisible(bool(self.NEXT_LABEL and self._last_output))
+        self.result_panel.show()
+        self.status_message.emit(message)
+
+    def last_output(self) -> str:
+        return self._last_output
+
+    def _on_run_clicked(self) -> None:
+        if self.can_run():
+            self.clear_messages()
+            self.run()
+
+    def _open_output(self) -> None:
+        if self._last_output and Path(self._last_output).is_dir():
+            QDesktopServices.openUrl(QUrl.fromLocalFile(self._last_output))
+
+    def _forward(self) -> None:
+        if self._last_output:
+            self.forward_requested.emit(self._last_output)

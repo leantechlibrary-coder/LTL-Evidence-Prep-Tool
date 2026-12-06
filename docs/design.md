@@ -42,9 +42,12 @@ src/ltl_prep/
   credentials.py # 資格情報マネージャーへの保存・読み出し
   fonts/       # 刻印用 LTL Evidence Sans（OFL）
   gui/
-    main_window.py
+    app.py         # 起動（フォント・スタイルの適用）
+    main_window.py # 左ナビ＋画面切替、段階間の受け渡し
     theme.py       # 配色
-    pages/         # 4機能の画面
+    widgets.py     # 共通部品（フォルダ選択欄・注意書き等）
+    worker.py      # 別スレッドでの処理実行（同時に1件）
+    pages/         # 4機能＋設定の画面（base.py が共通の枠）
 tests/
 docs/
 packaging/
