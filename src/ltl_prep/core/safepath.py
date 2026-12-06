@@ -82,23 +82,30 @@ def make_output_dir(src_folder: str | os.PathLike, suffix: str) -> Path:
     既にあれば _2, _3 … と番号を付ける。既存フォルダは使わない（mkdir を exist_ok=False で
     呼ぶので、確認と作成の間に別のものが作られても上書きしない）。
     """
-    validate_filename(suffix.strip("_") or "x")
     src = Path(src_folder).resolve()
     if not src.is_dir():
         raise UnsafePathError(f"フォルダが見つかりません: {src}")
-    base = src.name + suffix
+    return make_unique_dir(src.parent, src.name + suffix)
+
+
+def make_unique_dir(parent: str | os.PathLike, base: str) -> Path:
+    """parent の中に base という名前の新しいフォルダを作って返す。
+
+    既にあれば base_2, base_3 … と番号を付ける。既存フォルダは使わない。
+    """
     validate_filename(base)
-    n = 1
-    while True:
+    parent_p = Path(parent).resolve()
+    if not parent_p.is_dir():
+        raise UnsafePathError(f"フォルダが見つかりません: {parent_p}")
+    for n in range(1, 1000):
         name = base if n == 1 else f"{base}_{n}"
-        candidate = src.parent / name
+        candidate = parent_p / name
         try:
             candidate.mkdir()
             return candidate
         except FileExistsError:
-            n += 1
-            if n > 999:
-                raise UnsafePathError("出力フォルダを作れません（同名のフォルダが多すぎます）。")
+            continue
+    raise UnsafePathError("出力フォルダを作れません（同名のフォルダが多すぎます）。")
 
 
 def safe_output_path(out_dir: str | os.PathLike, name: str) -> Path:
