@@ -157,7 +157,9 @@ packaging/
 
 - 本体は AGPL v3（PyMuPDF に合わせる）。
 - PyQt6 は GPL v3。同梱フォントは各ライセンス表記を引き継ぐ。
-- 第三者ライセンス一覧はアプリ内と `THIRDPARTY_LICENSES.txt` に置く。
+- 第三者ライセンス一覧は `src/ltl_prep/licenses/THIRDPARTY_LICENSES.txt` に置き、アプリの「このソフトについて」で全文を見せる。本体の AGPL v3 の全文も同じフォルダに置く。
+- 一覧は `tools/gen_thirdparty.py` で uv.lock と各ライブラリ同梱のライセンス文書から作る。手で書かない。
+- 「このソフトについて」には、この版のソースコードの場所（GitHub のタグ `v<版>`）を出す。Store に出す版には必ずタグを打つ。
 
 ## 10. 既存4ツールとの関係
 

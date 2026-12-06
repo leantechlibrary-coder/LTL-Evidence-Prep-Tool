@@ -209,6 +209,7 @@ dependencies = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "packaging" },
     { name = "pytest" },
 ]
 
@@ -222,7 +223,10 @@ requires-dist = [
 ]
 
 [package.metadata.requires-dev]
-dev = [{ name = "pytest", specifier = "==9.2.0" }]
+dev = [
+    { name = "packaging", specifier = "==26.4" },
+    { name = "pytest", specifier = "==9.2.0" },
+]
 
 [[package]]
 name = "more-itertools"

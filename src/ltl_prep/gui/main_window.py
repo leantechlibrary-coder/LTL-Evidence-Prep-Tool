@@ -11,6 +11,7 @@ from PyQt6.QtWidgets import (
 from .. import __version__
 from ..credentials import KeyStore
 from .settings_store import AppSettings
+from .pages.about import AboutPage
 from .pages.base import Page
 from .pages.rename import RenamePage
 from .pages.schedule import SchedulePage
@@ -34,6 +35,7 @@ NAV_LABELS = {
     "schedule": "3  証拠説明書",
     "rename": "4  ファイル名変換",
     "settings": "設定",
+    "about": "このソフトについて",
 }
 
 
@@ -70,6 +72,7 @@ class MainWindow(QMainWindow):
             self._add_page(key, cls(context=self.context))
         self._add_separator()
         self._add_page("settings", SettingsPage(context=self.context))
+        self._add_page("about", AboutPage(context=self.context))
 
         # 段階の受け渡し：ある画面の出力を次の画面の入力にする
         keys = [k for k, _ in STEP_PAGES]

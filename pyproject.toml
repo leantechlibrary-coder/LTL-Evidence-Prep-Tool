@@ -16,6 +16,7 @@ dependencies = [
 [dependency-groups]
 dev = [
     "pytest==9.2.0",
+    "packaging==26.4",   # tools/gen_thirdparty.py で uv.lock の依存条件を評価する（pytest も使っている）
 ]
 
 [build-system]
@@ -26,7 +27,7 @@ build-backend = "setuptools.build_meta"
 where = ["src"]
 
 [tool.setuptools.package-data]
-ltl_prep = ["fonts/*"]
+ltl_prep = ["fonts/*", "licenses/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

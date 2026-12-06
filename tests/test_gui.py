@@ -106,7 +106,7 @@ def win(app, tmp_path_factory):
 
 
 def test_nav_switches_pages(win):
-    for key in ("split", "stamp", "schedule", "rename", "settings"):
+    for key in ("split", "stamp", "schedule", "rename", "settings", "about"):
         win.show_page(key)
         assert win.current_key() == key
 
@@ -237,7 +237,7 @@ def test_startup_makes_no_network_connection(app, monkeypatch, tmp_path):
     settings.provider = "ollama"
     w = MainWindow(settings=settings, keys=keys)
     w.show()
-    for key in ("split", "stamp", "schedule", "rename", "settings"):
+    for key in ("split", "stamp", "schedule", "rename", "settings", "about"):
         w.show_page(key)
         app.processEvents()
     w.close()
@@ -832,3 +832,26 @@ def test_full_workflow_split_to_submission(app, win, tmp_path, monkeypatch):
     assert sorted(p.name for p in out.iterdir()) == \
         ["甲001 契約書.pdf", "甲002-1~2 写真.pdf", "甲003 通知書.pdf"]
     assert src.read_bytes() == before
+
+
+# --- このソフトについて ------------------------------------------------------------
+
+def test_about_shows_version_and_licenses(app, win):
+    from ltl_prep import __version__
+    from ltl_prep.gui.pages.about import source_url
+    win.show()
+    win.show_page("about")
+    app.processEvents()
+    page = win.pages["about"]
+    assert page.source_label.text() == source_url() == (
+        f"https://github.com/leantechlibrary-coder/LTL-Evidence-Prep-Tool/tree/v{__version__}")
+    agpl = page._texts["LICENSE.txt"].toPlainText()
+    third = page._texts["THIRDPARTY_LICENSES.txt"].toPlainText()
+    assert "GNU AFFERO GENERAL PUBLIC LICENSE" in agpl
+    assert "第三者ライセンス一覧" in third and "PyQt6 6.12.1" in third
+    assert not page.run_button.isVisible()
+
+
+def test_about_reports_missing_license_file():
+    from ltl_prep.gui.pages.about import read_license
+    assert "見つかりません" in read_license("NO_SUCH_FILE.txt")
