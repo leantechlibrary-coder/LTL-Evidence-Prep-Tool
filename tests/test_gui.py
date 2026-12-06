@@ -303,3 +303,149 @@ def test_split_page_keyboard_toggle(app, win, tmp_path):
     page.grid.setCurrentRow(1)
     QTest.keyClick(page.grid, Qt.Key.Key_Space)
     assert page.grid.marks == {1}
+
+
+# --- 証拠番号付与の画面 -------------------------------------------------------------
+
+def _stamp_folder(tmp_path, n=4):
+    from conftest import make_pdf
+    d = tmp_path / "束_分割"
+    d.mkdir()
+    for i in range(1, n + 1):
+        make_pdf(d / f"束_{i:03d}.pdf", text=f"doc{i}")
+    return d
+
+
+def _labels(page):
+    from ltl_prep.gui.pages.stamp import ROLE_LABEL, ROLE_PATH
+    from pathlib import Path
+    return [(page.list.item(i).data(ROLE_LABEL), Path(page.list.item(i).data(ROLE_PATH)).name)
+            for i in range(page.list.count())]
+
+
+def _select(page, *rows):
+    page.list.clearSelection()
+    for r in rows:
+        page.list.item(r).setSelected(True)
+
+
+def test_stamp_page_loads_and_numbers(win, tmp_path):
+    d = _stamp_folder(tmp_path)
+    page = win.pages["stamp"]
+    page.accept_input(str(d))
+    assert _labels(page) == [("甲001", "束_001.pdf"), ("甲002", "束_002.pdf"),
+                             ("甲003", "束_003.pdf"), ("甲004", "束_004.pdf")]
+    assert page.run_button.isEnabled()
+
+    _select(page, 1, 2)
+    page._set_branch(True)
+    assert [lb for lb, _ in _labels(page)] == ["甲001-1", "甲001-2", "甲001-3", "甲002"]
+
+    page.kind_otsu.setChecked(True)
+    page.start_number.setValue(5)
+    page.style_combo.setCurrentIndex(1)
+    assert [lb for lb, _ in _labels(page)] == ["乙第5号証の1", "乙第5号証の2", "乙第5号証の3", "乙第6号証"]
+
+
+def test_stamp_page_move_and_first_row_unbranched(win, tmp_path):
+    d = _stamp_folder(tmp_path, 3)
+    page = win.pages["stamp"]
+    page.accept_input(str(d))
+    _select(page, 1)
+    page._set_branch(True)                      # 束_002 が枝番
+    _select(page, 1)
+    page._move(-1)                              # 先頭へ → 枝番は外れる
+    assert _labels(page)[0] == ("甲001", "束_002.pdf")
+    _select(page, 0)
+    page._move(1)
+    page._move(1)
+    assert [n for _, n in _labels(page)] == ["束_001.pdf", "束_003.pdf", "束_002.pdf"]
+    _select(page, 0)
+    page._set_branch(True)                      # 先頭は枝番にできない
+    assert _labels(page)[0][0] == "甲001"
+
+
+def test_stamp_page_bad_custom_prefix_blocks_run(win, tmp_path):
+    d = _stamp_folder(tmp_path, 2)
+    page = win.pages["stamp"]
+    page.accept_input(str(d))
+    page.kind_other.setChecked(True)
+    page.other_prefix.setText("甲/")
+    assert not page.run_button.isEnabled()
+    assert not page.summary_error.isHidden()
+    page.other_prefix.setText("疎甲")
+    assert page.run_button.isEnabled()
+    assert _labels(page)[0][0] == "疎甲001"
+
+
+def test_stamp_page_rotate_one_at_a_time(win, tmp_path):
+    from ltl_prep.gui.pages.stamp import ROLE_ROTATE
+    d = _stamp_folder(tmp_path, 2)
+    page = win.pages["stamp"]
+    page.accept_input(str(d))
+    _select(page, 0, 1)
+    page._rotate()
+    assert not page.error.isHidden()
+    assert page.list.item(0).data(ROLE_ROTATE) == 0
+    _select(page, 1)
+    for _ in range(5):
+        page._rotate()
+    assert page.list.item(1).data(ROLE_ROTATE) == 90
+
+
+def test_stamp_page_remove_does_not_delete_files(win, tmp_path):
+    d = _stamp_folder(tmp_path, 3)
+    page = win.pages["stamp"]
+    page.accept_input(str(d))
+    _select(page, 0)
+    page._remove()
+    assert [n for _, n in _labels(page)] == ["束_002.pdf", "束_003.pdf"]
+    assert (d / "束_001.pdf").exists()
+
+
+def test_stamp_page_end_to_end(app, win, tmp_path):
+    import pymupdf
+    d = _stamp_folder(tmp_path, 3)
+    before = {p.name: p.read_bytes() for p in d.iterdir()}
+    page = win.pages["stamp"]
+    page.accept_input(str(d))
+    _select(page, 1)
+    page._set_branch(True)
+    _select(page, 2)
+    page._rotate()
+    page.run_button.click()
+    _wait_idle(app, win.runner)
+    assert page.error.isHidden(), page.error.text()
+    out = __import__("pathlib").Path(page.last_output())
+    assert out.name == "束_分割_番号付"
+    assert sorted(p.name for p in out.iterdir()) == ["甲001-1.pdf", "甲001-2.pdf", "甲002.pdf"]
+    with pymupdf.open(str(out / "甲002.pdf")) as doc:
+        assert doc[0].rotation == 90
+        assert "甲002" in doc[0].get_text()
+    assert {p.name: p.read_bytes() for p in d.iterdir()} == before
+
+    page.next_button.click()
+    assert win.current_key() == "schedule"
+    assert win.pages["schedule"].folder.path() == str(out)
+
+
+def test_stamp_page_reports_failed_file(app, win, tmp_path):
+    d = _stamp_folder(tmp_path, 2)
+    (d / "束_003.pdf").write_bytes(b"broken")
+    page = win.pages["stamp"]
+    page.accept_input(str(d))
+    page.run_button.click()
+    _wait_idle(app, win.runner)
+    assert "2件に番号を付けました" in page.result_label.text()
+    assert not page.error.isHidden() and "束_003.pdf" in page.error.text()
+
+
+def test_stamp_preview_renders(app, tmp_path):
+    from ltl_prep.gui.pages.stamp import PREVIEW_WIDTH, render_preview
+    from conftest import make_pdf
+    src = tmp_path / "a.pdf"
+    make_pdf(src)
+    pm = render_preview(str(src), 0, "甲001", 16, "赤")
+    assert pm.width() == PREVIEW_WIDTH and pm.height() > pm.width()
+    pm90 = render_preview(str(src), 90, "甲001", 16, "赤")
+    assert pm90.width() == PREVIEW_WIDTH and pm90.height() < pm90.width()
