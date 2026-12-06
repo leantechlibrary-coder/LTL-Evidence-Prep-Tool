@@ -1,0 +1,432 @@
+"""
+証拠番号付与：各PDFの1ページ目の表示上の右上に「甲001」等を刻印する。
+（移植元: LTL-Evidence-Marker-Tool stamp_core.py）
+
+本モジュールは PyMuPDF のみに依存し、ネットワークにも AI にも出ない。原本は読むだけで、
+書き込みは「元フォルダ名_番号付」という新しいフォルダの新ファイルに限る（上書きしない）。
+
+公開関数:
+  stamp_evidence_number(page, text, font_size, font_color, ...) … 表示上の右上へ正立刻印
+  verify_stamp(page, stamp_text, font_size, ...)               … 刻印の実在を位置検証
+  parse_mints_number(name)                                     … ファイル名→(prefix, main, branch)
+  validate_prefix(prefix)                                      … 自動採番の接頭辞を検証・正規化
+  plan_stamps(folder, ...)                                     … フォルダ全PDFの刻印計画（読み取り専用）
+  stamp_one(src, dst, stamp_text, ...)                         … 1ファイルを刻印して新規保存＋検証
+  execute_stamps(plan, folder, ...)                            … 計画どおり一式を出力
+
+刻印フォントは同梱の LTL Evidence Sans（サブセット埋め込み）。フォントが見つからない環境や
+収録外の文字を含むテキストでは PyMuPDF 内蔵の "japan" フォントへ自動で切り替える。
+"""
+
+from __future__ import annotations
+
+import re
+import sys
+from functools import lru_cache
+from pathlib import Path
+from typing import List, Tuple, Optional
+
+import pymupdf  # PyMuPDF
+
+from ltl_prep.core import safepath
+from ltl_prep.core.kosho import normalize_alnum, parse_kosho
+
+
+# ---------------------------------------------------------------------------
+# 刻印フォント（LTL Evidence Sans — サブセットTTFの埋め込み）
+#
+# 同梱の fonts/LTL-Evidence-Sans.ttf（Noto Sans CJK JP を証拠番号用145グリフへ
+# サブセットしたもの・OFL-1.1）を刻印に使い、出力PDFへサブセット埋め込みする。
+# これにより閲覧環境のフォント有無に依存せず番号の見た目が固定される。
+#
+# フォールバック設計（フォント非同梱の配布を想定）:
+#   - フォントファイルが見つからない → 従来の内蔵 "japan"（非埋め込み）で刻印
+#   - 刻印テキストにサブセット外のグリフが含まれる（カスタム種別等）→ 同上
+# 刻印（stamp_evidence_number）と検証（verify_stamp）は必ず同じ解決結果・同じ
+# 幅計算を使うこと。ずれると位置検証の予定矩形が狂う。
+# ---------------------------------------------------------------------------
+
+_FONT_FILENAME = "LTL-Evidence-Sans.ttf"
+_FONT_PDFNAME = "LTLEvidenceSans"   # insert_text に渡すPDF内部リソース名（空白不可）
+_FALLBACK_FONTNAME = "japan"        # PyMuPDF 内蔵CJK（従来動作・非埋め込み）
+
+
+def _find_font_file() -> Optional[str]:
+    """同梱フォントの実ファイルを探す。見つからなければ None（＝フォールバック）。
+
+    探索順:
+      1. フリーズ後（PyInstaller）: exe と同階層の fonts/（MSIX の stage 構成）
+      2. フリーズ後: sys._MEIPASS 配下の fonts/（--add-data で入れた場合の保険）
+      3. 開発時: パッケージ（ltl_prep）直下の fonts/
+    """
+    candidates: List[Path] = []
+    if getattr(sys, "frozen", False):
+        candidates.append(Path(sys.executable).parent / "fonts" / _FONT_FILENAME)
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            candidates.append(Path(meipass) / "fonts" / _FONT_FILENAME)
+    candidates.append(Path(__file__).resolve().parent.parent / "fonts" / _FONT_FILENAME)
+    for c in candidates:
+        if c.is_file():
+            return str(c)
+    return None
+
+
+@lru_cache(maxsize=1)
+def _load_font():
+    """(fontfile, pymupdf.Font) を返す。同梱フォントが使えなければ (None, None)。
+
+    lru_cache で1回だけ読み、以後はメモリ上の Font を使い回す（幅計算・被覆判定用）。
+    読み込み失敗（破損等）もフォールバック扱いにして刻印自体は止めない。
+    """
+    path = _find_font_file()
+    if path is None:
+        return None, None
+    try:
+        return path, pymupdf.Font(fontfile=path)
+    except Exception:
+        return None, None
+
+
+def resolve_stamp_font(text: str):
+    """刻印テキストに対する (fontname, fontfile, Font|None) を解決する。
+
+    同梱フォントが在り、かつ text の全文字にグリフがある場合のみ LTL Evidence Sans。
+    それ以外（フォント非同梱の配布／サブセット外グリフを含むカスタム種別等）は
+    内蔵 "japan" へフォールバックする（fontfile=None＝非埋め込み・従来動作）。
+    """
+    fontfile, font = _load_font()
+    if font is not None and all(font.has_glyph(ord(ch)) for ch in text):
+        return _FONT_PDFNAME, fontfile, font
+    return _FALLBACK_FONTNAME, None, None
+
+
+def stamp_text_length(text: str, font_size: float) -> float:
+    """resolve_stamp_font と同じ解決でテキスト幅を返す（刻印・検証の共通計算）。"""
+    _, _, font = resolve_stamp_font(text)
+    if font is not None:
+        return font.text_length(text, fontsize=font_size)
+    return pymupdf.get_text_length(text, fontname=_FALLBACK_FONTNAME, fontsize=font_size)
+
+
+def subset_embedded_fonts(doc) -> bool:
+    """埋め込みフォントを実使用グリフのみへ再サブセットする（保存直前に呼ぶ）。
+
+    LTL Evidence Sans（145グリフ・約80KB）をそのまま埋め込むと出力が1ファイル
+    約80KB増えるため、Document.subset_fonts() で刻印に使った数グリフだけに削る
+    （約80KB増 → 約8KB増。ToUnicode は維持されるので検索・位置検証は通る）。
+    fontTools が無い環境や失敗時は何もせず False を返す
+    ——フル埋め込みのまま保存されるだけで、出力の正しさには影響しない。
+    """
+    try:
+        doc.subset_fonts()
+        return True
+    except Exception:
+        return False
+
+
+# ---------------------------------------------------------------------------
+# 刻印本体（マージン既定値は両関数で一致させること）
+# ---------------------------------------------------------------------------
+
+def stamp_evidence_number(page, text, font_size, font_color,
+                          right_margin: float = 25, top_margin: float = 14):
+    """証拠番号をページ「表示上」の右上に、正立・横書きで刻印する。
+
+    insert_text は座標点を「回転前(mediabox)座標系」で解釈し、rotate 引数はその
+    座標系に対する文字の向きを指定する。/Rotate を持つページ（横長mediabox +
+    /Rotate 270 で縦に立てたスキャナPDF等）に表示上の右上座標をそのまま渡すと
+    位置も向きもずれるため、表示座標で目標点を求め、derotation_matrix で回転前
+    座標へ変換した点を挿入位置とし、rotate=page.rotation で表示上に正立させる。
+    ベースライン y はフォントサイズに連動させ、大きい文字でも上端で切れないように
+    する（top_margin=14・font_size=16 のとき従来どおり 30）。
+    """
+    fontname, fontfile, _ = resolve_stamp_font(text)
+    tw = stamp_text_length(text, font_size)
+    baseline_y = top_margin + font_size
+    disp_point = pymupdf.Point(page.rect.width - right_margin - tw, baseline_y)
+    insert_point = disp_point * page.derotation_matrix
+    page.insert_text(
+        insert_point,
+        text,
+        fontsize=font_size,
+        color=font_color,
+        fontname=fontname,
+        fontfile=fontfile,
+        rotate=page.rotation,
+    )
+
+
+def verify_stamp(page, stamp_text, font_size,
+                 right_margin: float = 25, top_margin: float = 14) -> bool:
+    """刻印後のページについて「表示上の右上」に証拠番号が実在するかを検証する。
+
+    存在チェックのみだと、(a) 本文に同一文字列があると失敗を見逃す偽陽性、
+    (b) 位置・向きがずれた刻印の見逃し、の穴がある。本実装は stamp_evidence_number
+    と同じ計算で「表示座標系の刻印予定矩形」を求め、search_for の各ヒット（回転前
+    座標）を rotation_matrix で表示座標へ写像し、予定位置と重なるヒットが1つでも
+    あれば合格とする。同番号の打ち直し（新旧が重なる）は右上に番号がある事実で合格、
+    本文中の同一文字列だけでは不合格、位置ズレ刻印は不合格として検出できる。
+    """
+    hits = page.search_for(stamp_text)
+    if not hits:
+        return False
+    tw = stamp_text_length(stamp_text, font_size)  # 刻印と同一のフォント解決・幅計算
+    expected = pymupdf.Rect(
+        page.rect.width - right_margin - tw, top_margin,
+        page.rect.width - right_margin, top_margin + font_size
+    ) + (-5, -5, 5, 5)
+    for h in hits:
+        disp = h * page.rotation_matrix  # 回転前座標 → 表示座標
+        disp.normalize()
+        if expected.intersects(disp):
+            return True
+    return False
+
+
+# ---------------------------------------------------------------------------
+# 採番（ファイル名から読む）
+#
+# 号証の解析はファイル名変換と共通の kosho.parse_kosho に一本化する
+# （移植元では別コピーを持ちテストで一致を担保していたが、統合版では共有する）。
+# ---------------------------------------------------------------------------
+
+def parse_mints_number(name: str) -> Optional[Tuple[str, int, int]]:
+    """ファイル名（または stem）の先頭から mints 号証を読む。
+
+    戻り値は (prefix, main, branch)。prefix は当事者記号込みで大文字化（"甲" / "乙A" 等）、
+    branch は 0 が枝番なし、1以上が枝番。読めなければ None。範囲表記（甲001-1~2）は
+    採番しない（None＝plan 側で自動採番＋[要確認]へ回す）。標目内のチルダ
+    （甲005 …令和5年～6年…）は範囲表記として扱わない。
+    """
+    k = parse_kosho(Path(name).stem)
+    if k is None:
+        return None
+    return k.seibetsu + k.kigou, k.number, (k.branch or 0)
+
+
+# 自動採番の接頭辞（疎甲・資料などの独自接頭辞も許す）。出力名に入るので厳しく見る。
+#   - Windowsファイル名禁止文字・制御文字 → 拒否
+#   - ドット → 拒否（「..」による親フォルダ参照・拡張子偽装の芽を断つ）
+#   - 空・10文字超 → 拒否（号証プレフィックスとして非現実的）
+_PREFIX_BAD_CHARS = set('\\/:*?"<>|.')
+_KOSHO_PREFIX_RE = re.compile(r"^[甲乙丙丁][A-Za-z]?$")
+
+
+def validate_prefix(prefix: str) -> Optional[str]:
+    """接頭辞を正規化して返す。不正なら None。
+    甲乙丙丁＋英字の正規形（乙ａ→乙A）は大文字化、それ以外（疎甲/資料等）はそのまま。"""
+    pf = normalize_alnum(str(prefix)).strip()
+    if not pf or len(pf) > 10:
+        return None
+    if any(c in _PREFIX_BAD_CHARS or ord(c) < 0x20 or c == "\x7f" for c in pf):
+        return None
+    return pf.upper() if _KOSHO_PREFIX_RE.match(pf) else pf
+
+
+def format_stamp_text(prefix: str, main: int, branch: int, style: str = "num3") -> str:
+    """採番情報を刻印書式の文字列へ。num3=甲001 / 甲001-2、gou=甲第1号証 / 甲第1号証の2。"""
+    if style == "num3":
+        base = f"{prefix}{main:03d}"
+        return f"{base}-{branch}" if branch else base
+    base = f"{prefix}第{main}号証"
+    return f"{base}の{branch}" if branch else base
+
+
+def make_filename(prefix: str, main: int, branch: int) -> str:
+    """出力ファイル名（mints命名規則：常に半角三桁・枝番ハイフン。刻印書式に依存しない）。"""
+    base = f"{prefix}{main:03d}"
+    stem = f"{base}-{branch}" if branch else base
+    return f"{stem}.pdf"
+
+
+def _normalize_rotation(deg) -> Optional[int]:
+    """回転指定を 0/90/180/270 へ正規化する。90の倍数でなければ None（不正）。
+
+    負値・360超も許容し剰余で丸める（-90→270、450→90）。set_rotation は
+    90の倍数しか受け付けないため、ここで弾いて plan の warning に回す。
+    """
+    try:
+        d = int(deg) % 360
+    except (TypeError, ValueError):
+        return None
+    return d if d in (0, 90, 180, 270) else None
+
+
+def plan_stamps(folder: str, style: str = "num3",
+                prefix_fallback: str = "甲", start_fallback: int = 1,
+                rotations: Optional[dict] = None,
+                numbers: Optional[dict] = None) -> dict:
+    """フォルダ直下の全PDFについて、刻印テキスト・出力名・回転量を決める（書き込みなし）。
+
+    採番の優先順は「numbers（明示）> ファイル名 > 自動」:
+      - numbers はファイル名キー → 号証文字列の辞書（例 {"結合スキャン_001.pdf":"甲1の1"}）。
+        書面（準備書面／証拠説明書）から読んだ号証を明示割当する窓口で、枝番（甲1の1）も
+        指定できる。値は parse_mints_number で解釈する（号証パーサを一本化）。source="explicit"。
+      - 明示が無いPDFはファイル名から号証を読む（source="filename"＝文書由来＝grounded）。
+      - どちらも読めないPDFは、ソート順で prefix_fallback + start_fallback から連番を振り、
+        source="auto" として provenance 上 [要確認] を付す（号証の根拠が文書にない）。
+
+    rotations は横向きスキャンの上向き補正（任意）。キーは元ファイル名でも号証
+    （"甲003"）でもよく、両方で引いて該当した方を採用する。値は 0/90/180/270。
+    各 plan エントリに解決後の rotate を載せ、execute はこの単一窓口の結果を使う
+    （採番・回転の決定を1か所に集約。GUIの generate_evidence_numbers と同じ役割）。
+
+    warnings には「明示号証が読めず自動採番」「号証を読めず自動採番」「出力名が衝突」
+    「回転指定が90の倍数でない」「回転/明示指定が該当ファイルなし（キー打ち間違い）」を入れる。
+    """
+    folder_p = Path(folder)
+    pdfs = sorted(folder_p.glob("*.pdf"))
+    plan: List[dict] = []
+    warnings: List[str] = []
+    seen: dict = {}
+
+    rotations = dict(rotations or {})
+    used_rot_keys: set = set()
+    numbers = dict(numbers or {})
+    used_num_keys: set = set()
+
+    auto_main = start_fallback
+    n_explicit = 0
+    n_filename = 0
+    n_auto = 0
+
+    for p in pdfs:
+        if p.name in numbers:
+            used_num_keys.add(p.name)
+            parsed = parse_mints_number(numbers[p.name])
+            if parsed:
+                prefix, main, branch = parsed
+                source = "explicit"
+                n_explicit += 1
+            else:
+                warnings.append(f"明示号証が読めません（自動採番 [要確認]）: {p.name}={numbers[p.name]}")
+                prefix, main, branch = prefix_fallback, auto_main, 0
+                auto_main += 1
+                source = "auto"
+                n_auto += 1
+        elif parse_mints_number(p.name):
+            prefix, main, branch = parse_mints_number(p.name)
+            source = "filename"
+            n_filename += 1
+        else:
+            prefix, main, branch = prefix_fallback, auto_main, 0
+            auto_main += 1
+            source = "auto"
+            n_auto += 1
+            warnings.append(f"号証を読めませんでした（自動採番 [要確認]）: {p.name}")
+
+        stamp_text = format_stamp_text(prefix, main, branch, style)
+        out_name = make_filename(prefix, main, branch)
+        if out_name in seen:
+            warnings.append(f"出力名が衝突: {out_name}（{seen[out_name]} と {p.name}）")
+        else:
+            seen[out_name] = p.name
+
+        # 回転指定はファイル名・号証どちらのキーでも引く
+        rot_raw = None
+        for key in (p.name, stamp_text):
+            if key in rotations:
+                rot_raw = rotations[key]
+                used_rot_keys.add(key)
+                break
+        rotate = 0
+        if rot_raw is not None:
+            norm = _normalize_rotation(rot_raw)
+            if norm is None:
+                warnings.append(f"回転指定が90の倍数でないため無視: {p.name}={rot_raw}")
+            else:
+                rotate = norm
+
+        entry = {
+            "src_name": p.name,
+            "src_path": str(p),
+            "evidence_number": stamp_text,
+            "out_name": out_name,
+            "source": source,
+            "rotate": rotate,
+        }
+        if source == "auto":
+            entry["flag"] = "[要確認]"
+        plan.append(entry)
+
+    # 該当ファイルが無かった回転キー（打ち間違いの検出）
+    for key in rotations:
+        if key not in used_rot_keys:
+            warnings.append(f"回転指定が該当ファイルなし（キー要確認）: {key}")
+
+    # 該当ファイルが無かった明示号証キー（打ち間違いの検出）
+    for key in numbers:
+        if key not in used_num_keys:
+            warnings.append(f"明示号証の指定が該当ファイルなし（キー要確認）: {key}")
+
+    return {
+        "plan": plan,
+        "counts": {"total": len(pdfs), "explicit": n_explicit,
+                   "from_filename": n_filename, "auto": n_auto},
+        "warnings": warnings,
+    }
+
+
+# ---------------------------------------------------------------------------
+# 刻印実行（1ファイル単位。原本は読むだけ・出力は新ファイル）
+# ---------------------------------------------------------------------------
+
+def stamp_one(src: str, dst, stamp_text: str,
+              font_size: int = 16, font_color: Tuple[float, float, float] = (1, 0, 0),
+              rotate: int = 0, do_print: bool = True) -> None:
+    """src の1ページ目に stamp_text を刻印して dst へ新規保存し、刻印を位置検証する。
+
+    rotate（0/90/180/270）が指定されれば、刻印より先に全ページへ一律で焼き込む
+    （横向き資料の上向き補正。1ファイル内で縦横混在する証拠には使わない運用）。
+    do_print=False なら刻印せず保存のみ（リネーム相当）。dst が既にあれば書かない。
+    パスワード付きPDFは扱わない。検証に失敗したら dst を消して RuntimeError を投げる
+    （不良出力を残さない）。
+    """
+    dst = Path(dst)
+    with pymupdf.open(src) as doc:
+        if doc.needs_pass or doc.is_encrypted:
+            raise ValueError("パスワードで保護されたPDFのため処理できません。")
+        if doc.page_count == 0:
+            raise ValueError("ページがないPDFです。")
+        if rotate:
+            for pg in doc:
+                pg.set_rotation((pg.rotation + rotate) % 360)
+        if do_print:
+            stamp_evidence_number(doc[0], stamp_text, font_size, font_color)
+            subset_embedded_fonts(doc)  # 埋め込みフォントを実使用グリフへ削減
+        safepath.save_pdf_new(doc, dst)
+
+    if do_print:
+        with pymupdf.open(dst) as vdoc:
+            ok = verify_stamp(vdoc[0], stamp_text, font_size)
+        if not ok:
+            dst.unlink(missing_ok=True)
+            raise RuntimeError(
+                f"刻印した証拠番号「{stamp_text}」が出力PDFの右上から"
+                f"検出できませんでした（押印に失敗した可能性があります）"
+            )
+
+
+OUTPUT_SUFFIX = "_番号付"
+
+
+def execute_stamps(plan: List[dict], folder: str, font_size: int = 16,
+                   font_color: Tuple[float, float, float] = (1, 0, 0),
+                   do_print: bool = True) -> dict:
+    """plan_stamps の plan どおりに一式を「元フォルダ名_番号付」へ出力する。
+
+    1件の失敗では止めない。戻り値: {"output_dir", "files", "failed"}。
+    """
+    out_dir = safepath.make_output_dir(folder, OUTPUT_SUFFIX)
+    files: List[str] = []
+    failed: List[dict] = []
+    for e in plan:
+        try:
+            dst = safepath.safe_output_path(out_dir, e["out_name"])
+            stamp_one(e["src_path"], dst, e["evidence_number"],
+                      font_size, font_color, e["rotate"], do_print)
+            files.append(e["out_name"])
+        except Exception as ex:  # noqa: BLE001 - 1件失敗で全体を止めない
+            failed.append({"src": e["src_name"], "error": str(ex)})
+    return {"output_dir": str(out_dir), "files": files, "failed": failed}

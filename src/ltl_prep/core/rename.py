@@ -1,0 +1,248 @@
+"""
+ファイル名変換：証拠説明書の（号証, 標目）とフォルダ内のPDFを突き合わせ、提出用の一式を作る。
+（移植元: LTL-Evidence-Filename-Tool core.py。pypdf を PyMuPDF に置き換え、出力は safepath 経由）
+
+元フォルダは一切変更しない。出力は「元フォルダ名_提出用」という新しいフォルダへ書く。
+提出用フォルダにはPDFだけを置く（mints への誤アップロード防止のため、記録ファイルは置かない）。
+"""
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+
+import pymupdf
+
+from ltl_prep.core import safepath
+from ltl_prep.core.kosho import (
+    Kosho,
+    KoshoRange,
+    build_filename,
+    build_range_filename,
+    parse_cell,
+    parse_kosho,
+)
+
+
+STATUS_RENAME = "rename"          # テンプレに行があり、PDFもある（通常）
+STATUS_MERGE = "merge"            # 範囲表記の束を結合する（複数ソース→1出力）
+STATUS_NO_PDF = "no_pdf"          # テンプレに行があるのにPDFが無い／束が欠けている（警告）
+STATUS_NOT_IN_TEMPLATE = "skip"   # PDFはあるがテンプレに行が無い（対象外）
+STATUS_COLLISION = "collision"    # 号証重複・生成名衝突（要確認）
+
+WARN_STATUSES = (STATUS_NO_PDF, STATUS_COLLISION)
+
+
+@dataclass
+class Plan:
+    status: str
+    kosho: Kosho | None
+    hyoumoku: str
+    current_path: str | None
+    current_name: str | None
+    new_name: str | None
+    source_paths: list[str] | None = None  # 結合時の元ファイル群（枝番順）
+
+    @property
+    def will_rename(self) -> bool:
+        return self.status == STATUS_RENAME
+
+    @property
+    def will_merge(self) -> bool:
+        return self.status == STATUS_MERGE
+
+    @property
+    def will_output(self) -> bool:
+        return self.status in (STATUS_RENAME, STATUS_MERGE)
+
+
+def scan_pdfs(folder: str) -> dict[tuple, tuple[Kosho, str]]:
+    """フォルダ内のPDFを号証キー→(Kosho, 絶対パス)で返す。号証が取れないものは無視。"""
+    result: dict[tuple, tuple[Kosho, str]] = {}
+    for name in os.listdir(folder):
+        if not name.lower().endswith(".pdf"):
+            continue
+        k = parse_kosho(name)
+        if k is None:
+            continue
+        result[k.key()] = (k, os.path.join(folder, name))
+    return result
+
+
+def folder_pdf_stats(folder: str) -> tuple[int, int]:
+    """フォルダ直下の (PDF総数, 号証として読めるPDF数) を返す。
+    フォルダ選択直後の事前チェック用。サブフォルダは見ない（scan_pdfs と同じ範囲）。
+    """
+    total = 0
+    recognizable = 0
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return (0, 0)
+    for name in names:
+        if not name.lower().endswith(".pdf"):
+            continue
+        total += 1
+        if parse_kosho(name) is not None:
+            recognizable += 1
+    return (total, recognizable)
+
+
+def _collect_open_branches(pdf_map: dict, kr: KoshoRange) -> list[tuple]:
+    """開いた表記（甲001-1~）: 同一号証で枝番 >= lo のキーを枝番順に集める。"""
+    found = [
+        key for key in pdf_map
+        if key[0] == kr.seibetsu and key[1] == kr.kigou
+        and key[2] == kr.number and key[3] is not None and key[3] >= kr.lo
+    ]
+    return sorted(found, key=lambda k: k[3])
+
+
+def build_plan(folder: str, records: list[tuple[str, str]]) -> list[Plan]:
+    """計画を作る（実行しない）。records: [(番号セル, 標目), ...]
+    単独号証はリネーム、範囲表記（甲001-1~2）は結合プランにする。"""
+    pdf_map = scan_pdfs(folder)
+    matched_keys: set[tuple] = set()
+    seen_record_keys: set[tuple] = set()
+    new_name_owner: dict[str, str] = {}
+    plans: list[Plan] = []
+
+    for num_cell, hyoumoku in records:
+        parsed = parse_cell(num_cell)
+        if parsed is None:
+            continue
+
+        # ---- 範囲表記（結合） ----
+        if isinstance(parsed, KoshoRange):
+            kr = parsed
+            rkey = (kr.seibetsu, kr.kigou, kr.number, kr.lo, kr.hi)
+            if rkey in seen_record_keys:
+                plans.append(Plan(STATUS_COLLISION, None, hyoumoku, None,
+                                  f"{kr.seibetsu}{kr.kigou}{kr.number:03d}-{kr.lo}~", None))
+                continue
+            seen_record_keys.add(rkey)
+
+            if kr.open_ended:
+                # 開いた表記＝lo以降の存在分をすべて束ねる（飛び番フォールバックの出口）
+                ordered = _collect_open_branches(pdf_map, kr)
+                missing: list[int] = []
+                open_out = True
+            else:
+                # 閉じた範囲＝lo..hi が全部そろって初めて結合（欠けは結合しない）
+                ordered, missing = [], []
+                for key in kr.branch_keys():
+                    if key in pdf_map:
+                        ordered.append(key)
+                    else:
+                        missing.append(key[3])
+                open_out = False
+
+            label = (f"{kr.seibetsu}{kr.kigou}{kr.number:03d}-{kr.lo}~"
+                     + ("" if kr.hi is None else str(kr.hi)))
+
+            if not ordered or missing:
+                # 束が空 or 一部欠落 → 警告。結合しない（証拠の取りこぼし防止）。
+                note = label if not missing else f"{label}（欠番: {','.join(map(str, missing))}）"
+                plans.append(Plan(STATUS_NO_PDF, None, hyoumoku, None, note, None))
+                continue
+
+            source_paths = [pdf_map[k][1] for k in ordered]
+            for k in ordered:
+                matched_keys.add(k)
+            hi_out = ordered[-1][3] if open_out else kr.hi
+            new_name = build_range_filename(
+                kr.seibetsu, kr.kigou, kr.number, kr.lo, hi_out, hyoumoku,
+                open_ended=open_out,
+            )
+            current_name = "、".join(os.path.basename(p) for p in source_paths)
+
+            lower = new_name.lower()
+            if lower in new_name_owner:
+                plans.append(Plan(STATUS_COLLISION, None, hyoumoku, None, current_name, new_name))
+                continue
+            new_name_owner[lower] = source_paths[0]
+
+            plans.append(Plan(STATUS_MERGE, None, hyoumoku, None, current_name,
+                              new_name, source_paths=source_paths))
+            continue
+
+        # ---- 単独号証（リネーム） ----
+        kosho = parsed
+        key = kosho.key()
+        if key in seen_record_keys:
+            plans.append(Plan(STATUS_COLLISION, kosho, hyoumoku, None, None, None))
+            continue
+        seen_record_keys.add(key)
+
+        entry = pdf_map.get(key)
+        if entry is None:
+            plans.append(Plan(STATUS_NO_PDF, kosho, hyoumoku, None, None, None))
+            continue
+
+        _, path = entry
+        matched_keys.add(key)
+        current_name = os.path.basename(path)
+        new_name = build_filename(kosho, hyoumoku)
+
+        lower = new_name.lower()
+        if lower in new_name_owner and new_name_owner[lower] != path:
+            plans.append(Plan(STATUS_COLLISION, kosho, hyoumoku, path, current_name, new_name))
+            continue
+        new_name_owner[lower] = path
+
+        plans.append(Plan(STATUS_RENAME, kosho, hyoumoku, path, current_name, new_name))
+
+    # テンプレに無いPDF = 対象外（結合に消費された枝番は matched 済みなので出ない）
+    for key, (kosho, path) in pdf_map.items():
+        if key not in matched_keys:
+            plans.append(Plan(STATUS_NOT_IN_TEMPLATE, kosho, "", path, os.path.basename(path), None))
+
+    return plans
+
+
+OUTPUT_SUFFIX = "_提出用"
+
+
+def _merge_pdfs(source_paths: list[str], dest) -> None:
+    """枝番束を1ファイルに結合（ページ連結）して新規保存する。"""
+    out = pymupdf.open()
+    try:
+        for p in source_paths:
+            with pymupdf.open(p) as src:
+                out.insert_pdf(src)
+        safepath.save_pdf_new(out, dest, garbage=3, deflate=True)
+    finally:
+        out.close()
+
+
+def execute(plans: list[Plan], src_folder: str) -> tuple[list[tuple[Plan, bool, str]], str]:
+    """提出物一式を（元フォルダ名）_提出用 に生成する。元フォルダは一切変更しない。
+    - 単独号証: 原本を正規名でコピー
+    - 範囲表記: 枝番束を結合して範囲名で出力
+    1件の失敗では止めず、各プランの結果を返す。
+    戻り値: (各プランの結果, 出力フォルダの絶対パス)
+    """
+    out_dir = safepath.make_output_dir(src_folder, OUTPUT_SUFFIX)
+    results: list[tuple[Plan, bool, str]] = []
+
+    for p in plans:
+        if not p.will_output:
+            continue
+        assert p.new_name
+        try:
+            dest = safepath.safe_output_path(out_dir, p.new_name)
+        except safepath.UnsafePathError as e:
+            results.append((p, False, f"失敗: {e}"))
+            continue
+        try:
+            if p.will_merge:
+                assert p.source_paths
+                _merge_pdfs(p.source_paths, dest)
+                results.append((p, True, "結合完了"))
+            else:
+                assert p.current_path
+                safepath.copy_new(p.current_path, dest)
+                results.append((p, True, "リネーム完了"))
+        except Exception as e:  # noqa: BLE001 - PDF破損等も含めて1件失敗で止めない
+            results.append((p, False, f"失敗: {e}"))
+
+    return results, str(out_dir)

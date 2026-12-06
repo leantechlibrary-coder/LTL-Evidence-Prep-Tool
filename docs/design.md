@@ -32,6 +32,7 @@ src/ltl_prep/
     schedule.py    # 証拠説明書の組み立て・xlsx出力
     rename.py
     kosho.py       # 号証番号の解析（Filename の core.py から）
+    rename_input.py  # 貼り付け・証拠説明書ファイル（xlsx/csv/docx）の読み取り
     safepath.py    # 出力パスの検証（共通）
   ai/          # 外部通信はここだけ
     base.py        # 共通インターフェース・返答スキーマ検証
@@ -41,6 +42,7 @@ src/ltl_prep/
     bedrock.py
     endpoints.py   # 許可済みエンドポイント一覧
   secrets.py   # 資格情報マネージャーへの保存・読み出し
+  fonts/       # 刻印用 LTL Evidence Sans（OFL）
   gui/
     main_window.py
     theme.py       # 配色
@@ -123,7 +125,8 @@ packaging/
 
 - Python 3.14（通常版。フリースレッド版は使わない）。不具合修正は2027年10月まで、セキュリティ修正は2030年10月まで。3.15（2026年10月公開）は依存ライブラリの対応が追いつくまで見送る。
 - 開発環境とビルド環境で、Pythonのバージョンを 3.14.x の細かい番号まで揃える。
-- 依存はロックファイルでバージョンとハッシュを固定する。
+- 依存は pyproject.toml で完全固定し、uv.lock でハッシュまで固定する。
+- PyMuPDF は本体（pymupdf）ではなく pymupdf-lite を使う。本体は 2.x から onnxruntime・numpy 等のレイアウト解析用依存を引き込むため。
 - PyInstaller で exe 化し、MSIX に包む（移行元と同じ）。Python のバージョンを上げるときは、PyInstaller でのビルドが通ることまで確認する。
 - 対象は Windows x64 のみ。ARM64 は依存ライブラリがそろってから検討する。
 - 3.15 への移行は 2027年前半〜半ばに行う。
