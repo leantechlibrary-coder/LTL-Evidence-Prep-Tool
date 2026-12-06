@@ -79,7 +79,13 @@ def test_manifest_assets_exist_with_right_sizes():
         name = ref.split("\\")[-1]
         assert _png_size(PKG_DIR / "assets" / name) == size, name
         assert f'"{name}"' in build, f"build.ps1 が {name} を MSIX に入れていない"
-    assert (PKG_DIR / "assets" / "app_icon.ico").read_bytes()[:4] == b"\x00\x00\x01\x00"
+    ico = (PKG_DIR / "assets" / "app_icon.ico").read_bytes()
+    assert ico[:4] == b"\x00\x00\x01\x00"
+    count = struct.unpack("<H", ico[4:6])[0]
+    widths = sorted(ico[6 + 16 * i] or 256 for i in range(count))   # 0 は 256 の意味
+    assert widths == [16, 24, 32, 48, 64, 256]
+    for name, size in (("AppTileIcon_300x300.png", (300, 300)), ("AppTileIcon_71x71.png", (71, 71))):
+        assert _png_size(PKG_DIR / "assets" / name) == size   # Store の掲載用
 
 
 def test_versions_agree():

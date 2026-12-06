@@ -10,7 +10,7 @@
 | `entry.py` | exe の入口（GUI を起動するだけ） |
 | `ltl-prep.spec` | PyInstaller の設定。onedir・コンソールなし・UPX なし。フォントとライセンス文書を同梱 |
 | `AppxManifest.xml` | MSIX のマニフェスト。能力は runFullTrust だけ |
-| `assets/` | アイコン（**今は仮**。`tools/make_placeholder_icons.py` で作ったもの） |
+| `assets/` | アイコン一式（案C「分けて振る」。`tools/make_icons.py` で作る） |
 | `build.ps1` | ビルド手順の本体 |
 | `../tools/check_bundle.py` | exe 一式の中身の検査 |
 | `../tools/gen_thirdparty.py` | 第三者ライセンス一覧の生成 |
@@ -57,7 +57,17 @@ Store に出す版には必ずタグを打つ（「このソフトについて�
 - `AppxManifest.xml` の Identity `Name` と `Publisher`：Partner Center の「Product identity」の値
 - `AppxManifest.xml` の `DisplayName`：予約した名前と完全一致（今は「LTL 書証準備ツール」。
   変えるなら `gui/main_window.py` の `APP_TITLE` も合わせる。テストが一致を確かめている）
-- `assets/` のアイコン：正式な絵に差し替える（ファイル名と大きさは同じに。テストが大きさを確かめている）
+
+## アイコンを作り直すとき
+
+`tools/make_icons.py` の絵を直し、Noto Sans CJK JP の Black を指定して実行する（番号の数字に使う）。
+
+```
+uv run --with pillow==13.0.0 python tools/make_icons.py <NotoSansCJK-Black.ttc> 0
+```
+
+ファイル名と大きさは変えない（マニフェストが参照し、テストが大きさを確かめている）。
+`AppTileIcon_300x300.png` と `AppTileIcon_71x71.png` は Store の掲載用で、MSIX には入れない。
 
 ## 版を上げるとき
 
