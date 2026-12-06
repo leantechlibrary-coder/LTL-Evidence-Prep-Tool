@@ -1,14 +1,276 @@
-"""設定の画面（AIの接続先・モデル・APIキー。中身は証拠説明書の画面と合わせて実装）。"""
+"""設定の画面：証拠説明書の下書きに使うAIの送り先・モデル・APIキー。
 
+- APIキーは Windows 資格情報マネージャーにだけ保存する（credentials.KeyStore）。保存したキーは画面に出さない。
+- Bedrock は短期キーだけ。保存せず、アプリを閉じると消える。期限とリージョンを表示する。
+- Ollama はこのPC内で完結する。モデルの一覧は「このPCのモデルを調べる」を押したときだけ取りに行く
+  （起動時に通信しない）。
+"""
 from __future__ import annotations
 
-from ..widgets import NoteBox
+import datetime as _dt
+from pathlib import Path
+
+from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtWidgets import (
+    QCheckBox, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
+    QPushButton, QVBoxLayout,
+)
+
+from ...ai import providers
+from ...ai.bedrock_key import BedrockKeyError, parse_short_term_key
+from ...credentials import STORABLE
+from ..widgets import NoteBox, error_label, sub_label
+from ..worker import Job
 from .base import Page
+
+# 移行元（証拠説明書作成支援ツール）の設定ファイル。APIキーが入っていることがある。
+OLD_CONFIG = Path.home() / ".evidence_schedule_config.json"
+
+
+def describe_destination(provider: str) -> str:
+    if provider == providers.OLLAMA:
+        return ("このPCの中の Ollama で読み取ります。証拠の画像はPCの外に出ません。"
+                "精度と速度は、モデルとPCの性能によります。")
+    name = providers.DISPLAY_NAMES[provider]
+    return f"各PDFの1ページ目の画像を {name} に送って読み取ります。送る前に、送るファイルの一覧を確認できます。"
+
+
+def describe_remaining(expires_at: _dt.datetime, now: _dt.datetime | None = None) -> str:
+    now = now or _dt.datetime.now(_dt.timezone.utc)
+    mins = int((expires_at - now).total_seconds() // 60)
+    local = expires_at.astimezone().strftime("%Y/%m/%d %H:%M")
+    return f"{local} まで（あと{mins // 60}時間{mins % 60}分）"
 
 
 class SettingsPage(Page):
     TITLE = "設定"
-    LEAD = "証拠説明書の下書きに使うAIの接続先、モデル、APIキーを設定します。"
+    LEAD = "証拠説明書の下書きに使うAIの送り先、モデル、APIキーを設定します。"
+
+    changed = pyqtSignal()   # 送り先・モデル・キーが変わった
 
     def build_body(self) -> None:
-        self.body.addWidget(NoteBox("この画面は準備中です。"))
+        self.settings = self.context["settings"]
+        self.keys = self.context["keys"]
+
+        if OLD_CONFIG.exists():
+            self.body.addWidget(NoteBox(
+                "以前の「証拠説明書作成支援ツール」の設定ファイルが残っています：\n"
+                f"{OLD_CONFIG}\n"
+                "APIキーが含まれていることがあります。このアプリでは使わないので、不要なら削除してください。"))
+
+        box = QFrame()
+        box.setObjectName("panel")
+        g = QGridLayout(box)
+        g.setContentsMargins(14, 12, 14, 12)
+        g.setHorizontalSpacing(12)
+        g.setVerticalSpacing(10)
+
+        g.addWidget(QLabel("送り先"), 0, 0)
+        self.provider_combo = QComboBox()
+        for p in providers.PROVIDERS:
+            self.provider_combo.addItem(providers.DISPLAY_NAMES[p], p)
+        g.addWidget(self.provider_combo, 0, 1, Qt.AlignmentFlag.AlignLeft)
+        self.dest_label = sub_label()
+        g.addWidget(self.dest_label, 1, 1)
+
+        g.addWidget(QLabel("モデル"), 2, 0)
+        model_row = QHBoxLayout()
+        self.model_combo = QComboBox()
+        self.model_combo.setEditable(True)
+        self.model_combo.setMinimumWidth(320)
+        self.model_combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        model_row.addWidget(self.model_combo)
+        self.model_save = QPushButton("モデルを保存")
+        self.model_save.clicked.connect(self._save_model)
+        model_row.addWidget(self.model_save)
+        self.ollama_search = QPushButton("このPCのモデルを調べる")
+        self.ollama_search.clicked.connect(self._search_ollama)
+        model_row.addWidget(self.ollama_search)
+        model_row.addStretch(1)
+        g.addLayout(model_row, 2, 1)
+        self.model_note = sub_label()
+        g.addWidget(self.model_note, 3, 1)
+
+        # APIキー
+        self.key_label = QLabel("APIキー")
+        g.addWidget(self.key_label, 4, 0, Qt.AlignmentFlag.AlignTop)
+        key_box = QVBoxLayout()
+        self.key_status = QLabel()
+        self.key_status.setTextFormat(Qt.TextFormat.PlainText)
+        self.key_status.setWordWrap(True)
+        key_box.addWidget(self.key_status)
+        key_row = QHBoxLayout()
+        self.key_edit = QLineEdit()
+        self.key_edit.setEchoMode(QLineEdit.EchoMode.Password)
+        self.key_edit.setMinimumWidth(320)
+        self.key_edit.setAccessibleName("APIキー")
+        key_row.addWidget(self.key_edit, 1)
+        self.key_show = QCheckBox("表示")
+        self.key_show.toggled.connect(lambda on: self.key_edit.setEchoMode(
+            QLineEdit.EchoMode.Normal if on else QLineEdit.EchoMode.Password))
+        key_row.addWidget(self.key_show)
+        key_box.addLayout(key_row)
+        opt_row = QHBoxLayout()
+        self.remember = QCheckBox("このPCに保存する（Windows 資格情報マネージャー）")
+        self.remember.setChecked(True)
+        opt_row.addWidget(self.remember)
+        opt_row.addStretch(1)
+        self.key_save = QPushButton("キーを設定")
+        self.key_save.clicked.connect(self._save_key)
+        self.key_delete = QPushButton("キーを削除")
+        self.key_delete.clicked.connect(self._delete_key)
+        opt_row.addWidget(self.key_save)
+        opt_row.addWidget(self.key_delete)
+        key_box.addLayout(opt_row)
+        self.key_note = sub_label()
+        key_box.addWidget(self.key_note)
+        g.addLayout(key_box, 4, 1)
+        g.setColumnStretch(1, 1)
+        self.body.addWidget(box)
+
+        self.settings_error = error_label()
+        self.settings_error.hide()
+        self.body.addWidget(self.settings_error)
+
+        idx = self.provider_combo.findData(self.settings.provider)
+        self.provider_combo.setCurrentIndex(max(idx, 0))
+        self.provider_combo.currentIndexChanged.connect(self._on_provider_changed)
+        self._show_provider()
+
+    def showEvent(self, e):  # noqa: N802 — 開くたびにキーの状態を出し直す（期限の残り時間など）
+        self._show_key_status()
+        super().showEvent(e)
+
+    # --- 表示 ---
+    def provider(self) -> str:
+        return self.provider_combo.currentData()
+
+    def _on_provider_changed(self, _i: int) -> None:
+        self.settings.provider = self.provider()
+        self.key_edit.clear()
+        self._show_provider()
+        self.changed.emit()
+
+    def _show_provider(self) -> None:
+        p = self.provider()
+        self.settings_error.hide()
+        self.dest_label.setText(describe_destination(p))
+
+        self.model_combo.clear()
+        current = self.settings.model(p)
+        default = providers.DEFAULT_MODELS.get(p, "")
+        for m in [default, current]:
+            if m and self.model_combo.findText(m) < 0:
+                self.model_combo.addItem(m)
+        self.model_combo.setCurrentText(current)
+        is_ollama = p == providers.OLLAMA
+        self.ollama_search.setVisible(is_ollama)
+        if is_ollama:
+            self.model_note.setText("Gemma 系の画像対応モデルだけ使えます。「このPCのモデルを調べる」で一覧を出せます。")
+        else:
+            self.model_note.setText(f"既定は {default}。一覧にないモデルは名前を入力して「モデルを保存」を押してください。")
+
+        needs_key = not is_ollama
+        for w in (self.key_label, self.key_status, self.key_edit, self.key_show,
+                  self.remember, self.key_save, self.key_delete, self.key_note):
+            w.setVisible(needs_key)
+        can_store = self.keys.can_persist and p in STORABLE
+        self.remember.setVisible(needs_key and p != providers.BEDROCK)
+        self.remember.setEnabled(can_store)
+        self.remember.setChecked(can_store)
+        if p == providers.BEDROCK:
+            self.key_edit.setPlaceholderText("bedrock-api-key- で始まる短期キーを貼り付け")
+            self.key_note.setText("短期キー（最長12時間）だけ使えます。保存せず、アプリを閉じると消えます。")
+        elif can_store:
+            self.key_edit.setPlaceholderText("APIキーを貼り付け")
+            self.key_note.setText("保存したキーは画面に表示しません。変えるときは新しいキーを貼り付けてください。")
+        else:
+            self.key_edit.setPlaceholderText("APIキーを貼り付け")
+            self.key_note.setText("このPCでは資格情報マネージャーに保存できないため、アプリを閉じるとキーは消えます。")
+        self._show_key_status()
+
+    def _show_key_status(self) -> None:
+        p = self.provider()
+        key = self.keys.get(p)
+        if p == providers.OLLAMA:
+            return
+        if not key:
+            self.key_status.setText("未設定")
+            self.key_delete.setEnabled(False)
+            return
+        self.key_delete.setEnabled(True)
+        if p == providers.BEDROCK:
+            try:
+                k = parse_short_term_key(key)
+            except BedrockKeyError as exc:
+                self.key_status.setText(f"設定済みのキーは使えません：{exc}")
+                return
+            self.key_status.setText(f"設定済み（リージョン {k.region}、有効期限 {describe_remaining(k.expires_at)}）")
+            return
+        self.key_status.setText("設定済み（このPCに保存）" if self.keys.is_saved(p) else "設定済み（アプリを閉じると消えます）")
+
+    # --- 操作 ---
+    def _save_model(self) -> None:
+        try:
+            self.settings.set_model(self.provider(), self.model_combo.currentText())
+        except ValueError as exc:
+            self.settings_error.setText(str(exc))
+            self.settings_error.show()
+            return
+        self.settings_error.hide()
+        self.status_message.emit(f"モデルを {self.model_combo.currentText().strip()} にしました。")
+        self.changed.emit()
+
+    def _save_key(self) -> None:
+        p = self.provider()
+        key = self.key_edit.text().strip()
+        if not key:
+            return
+        if p == providers.BEDROCK:
+            try:
+                parse_short_term_key(key)
+            except BedrockKeyError as exc:
+                self.settings_error.setText(str(exc))
+                self.settings_error.show()
+                return
+        self.keys.set(p, key, remember=self.remember.isChecked() and self.remember.isEnabled())
+        self.key_edit.clear()
+        self.key_show.setChecked(False)
+        self.settings_error.hide()
+        self._show_key_status()
+        self.changed.emit()
+
+    def _delete_key(self) -> None:
+        p = self.provider()
+        self.keys.delete(p)
+        self._show_key_status()
+        self.changed.emit()
+
+    def _search_ollama(self) -> None:
+        self.settings_error.hide()
+        self.ollama_search.setEnabled(False)
+
+        def done(models: list[str]):
+            self.ollama_search.setEnabled(True)
+            current = self.model_combo.currentText()
+            self.model_combo.clear()
+            self.model_combo.addItems(models)
+            if current in models:
+                self.model_combo.setCurrentText(current)
+            if not models:
+                self.settings_error.setText(
+                    "使えるモデルが見つかりませんでした。Ollama で Gemma 系の画像対応モデル"
+                    "（例：gemma3）を入れてから、もう一度調べてください。")
+                self.settings_error.show()
+            else:
+                self.status_message.emit(f"{len(models)}個のモデルが見つかりました。")
+
+        def failed(_msg: str):
+            self.ollama_search.setEnabled(True)
+            self.settings_error.setText("このPCの Ollama に接続できませんでした。Ollama が起動しているか確かめてください。")
+            self.settings_error.show()
+
+        if self.runner is None or not self.runner.start(Job(providers.list_ollama_vision_models), done, failed):
+            self.ollama_search.setEnabled(True)
+            self.settings_error.setText("ほかの処理が終わるまでお待ちください。")
+            self.settings_error.show()

@@ -62,16 +62,43 @@ def test_stylesheet_has_no_external_resources():
 QtWidgets = pytest.importorskip("PyQt6.QtWidgets")
 
 
+@pytest.fixture(autouse=True)
+def _no_modal_dialogs(monkeypatch):
+    """画面のないテストで確認ダイアログが出ると止まってしまうので、出たら記録して「はい」と答える。"""
+    try:
+        from PyQt6.QtWidgets import QMessageBox
+    except ImportError:
+        yield []
+        return
+    asked = []
+
+    def question(_parent, _title, text, *a, **k):
+        asked.append(text)
+        return QMessageBox.StandardButton.Yes
+    monkeypatch.setattr(QMessageBox, "question", staticmethod(question))
+    yield asked
+
+
 @pytest.fixture(scope="module")
 def app():
     from ltl_prep.gui.app import create_app
     return create_app([])
 
 
+def _isolated(tmp_dir):
+    """このPCの本物の設定・キー保管庫を触らないための差し替え。"""
+    from PyQt6.QtCore import QSettings
+    from ltl_prep.credentials import KeyStore
+    from ltl_prep.gui.settings_store import AppSettings
+    return (AppSettings(QSettings(str(tmp_dir / "settings.ini"), QSettings.Format.IniFormat)),
+            KeyStore(use_os_vault=False))
+
+
 @pytest.fixture
-def win(app):
+def win(app, tmp_path_factory):
     from ltl_prep.gui.main_window import MainWindow
-    w = MainWindow()
+    settings, keys = _isolated(tmp_path_factory.mktemp("cfg"))
+    w = MainWindow(settings=settings, keys=keys)
     yield w
     w.runner.wait(5000)
     w.close()
@@ -191,7 +218,7 @@ def test_job_progress(app, win):
     assert page.progress.maximum() == 3 and page.progress.value() == 3
 
 
-def test_startup_makes_no_network_connection(app, monkeypatch):
+def test_startup_makes_no_network_connection(app, monkeypatch, tmp_path):
     """メイン画面を作って全画面を表示しても、ネットワークに接続しない（design.md §5.5）。"""
     import socket
     calls = []
@@ -204,7 +231,11 @@ def test_startup_makes_no_network_connection(app, monkeypatch):
     monkeypatch.setattr(socket, "create_connection", lambda *a, **k: deny(None, *a))
 
     from ltl_prep.gui.main_window import MainWindow
-    w = MainWindow()
+    settings, keys = _isolated(tmp_path)
+    for p in ("ollama", "anthropic"):          # Ollama を選んでいても起動時には調べに行かない
+        settings.provider = p
+    settings.provider = "ollama"
+    w = MainWindow(settings=settings, keys=keys)
     w.show()
     for key in ("split", "stamp", "schedule", "rename", "settings"):
         w.show_page(key)
@@ -449,3 +480,204 @@ def test_stamp_preview_renders(app, tmp_path):
     assert pm.width() == PREVIEW_WIDTH and pm.height() > pm.width()
     pm90 = render_preview(str(src), 90, "甲001", 16, "赤")
     assert pm90.width() == PREVIEW_WIDTH and pm90.height() < pm90.width()
+
+
+# --- 設定 -------------------------------------------------------------------------
+
+def test_app_settings_validate(tmp_path, app):
+    settings, _ = _isolated(tmp_path)
+    assert settings.provider == "anthropic"
+    assert settings.model("anthropic") == "claude-sonnet-5-5"
+    settings.provider = "google"
+    settings.set_model("google", " gemini-x.1 ")
+    assert settings.model("google") == "gemini-x.1"
+    with pytest.raises(ValueError):
+        settings.provider = "evil"
+    with pytest.raises(ValueError):
+        settings.set_model("google", "a/b?c")
+    # 保存ファイルを書き換えられても、おかしな値は使わない
+    settings.q.setValue("ai/provider", "evil")
+    settings.q.setValue("ai/model/openai", "x y/../")
+    assert settings.provider == "anthropic"
+    assert settings.model("openai") == "gpt-6.2-sol"
+
+
+def test_settings_never_stores_keys(tmp_path, app, win):
+    page = win.pages["settings"]
+    page.provider_combo.setCurrentIndex(page.provider_combo.findData("openai"))
+    page.key_edit.setText("sk-secret-123")
+    page._save_key()
+    assert win.keys.get("openai") == "sk-secret-123"
+    assert page.key_edit.text() == ""                  # 入力欄に残さない
+    assert "sk-secret" not in page.key_status.text()
+    win.settings.q.sync()
+    ini = __import__("pathlib").Path(win.settings.q.fileName()).read_text(encoding="utf-8")
+    assert "sk-secret" not in ini
+    page._delete_key()
+    assert win.keys.get("openai") == ""
+
+
+def _bedrock_key(hours_left=3):
+    import base64
+    import datetime as dt
+    signed = dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=1)
+    url = ("bedrock.amazonaws.com/?Action=CallWithBearerToken"
+           "&X-Amz-Credential=AKIA%2F20261206%2Fap-northeast-1%2Fbedrock%2Faws4_request"
+           f"&X-Amz-Date={signed:%Y%m%dT%H%M%SZ}&X-Amz-Expires={(hours_left + 1) * 3600}&Version=1")
+    return "bedrock-api-key-" + base64.b64encode(url.encode()).decode().rstrip("=")
+
+
+def test_settings_bedrock_short_key(app, win):
+    page = win.pages["settings"]
+    page.provider_combo.setCurrentIndex(page.provider_combo.findData("bedrock"))
+    assert page.remember.isHidden()
+    page.key_edit.setText("ABSKlongtermkey")
+    page._save_key()
+    assert not page.settings_error.isHidden() and "長期キー" in page.settings_error.text()
+    assert win.keys.get("bedrock") == ""
+    page.key_edit.setText(_bedrock_key())
+    page._save_key()
+    assert "ap-northeast-1" in page.key_status.text() and "あと" in page.key_status.text()
+
+
+def test_settings_ollama_hides_key(app, win):
+    page = win.pages["settings"]
+    page.provider_combo.setCurrentIndex(page.provider_combo.findData("ollama"))
+    assert page.key_edit.isHidden() and not page.ollama_search.isHidden()
+    assert win.settings.provider == "ollama"
+
+
+def test_settings_bad_model_shows_error(app, win):
+    page = win.pages["settings"]
+    page.model_combo.setCurrentText("bad model!")
+    page._save_model()
+    assert not page.settings_error.isHidden()
+    assert win.settings.model("anthropic") == "claude-sonnet-5-5"
+
+
+# --- 証拠説明書 ---------------------------------------------------------------------
+
+def _numbered_folder(tmp_path, names=("甲001.pdf", "甲002-1.pdf", "甲002-2.pdf", "メモ.pdf")):
+    from conftest import make_pdf
+    d = tmp_path / "束_番号付"
+    d.mkdir()
+    for n in names:
+        make_pdf(d / n, text=n)
+    return d
+
+
+def test_schedule_page_loads_rows(app, win, tmp_path):
+    d = _numbered_folder(tmp_path)
+    page = win.pages["schedule"]
+    page.accept_input(str(d))
+    assert [page.cell(r, "evidence_number") for r in range(page.table.rowCount())] == \
+        ["甲001", "甲002-1", "甲002-2", ""]
+    assert page.cell(3, "remark") == "号証を読めません"
+    assert page.run_button.isEnabled() and page.ai_button.isEnabled()
+    assert not page.has_unsaved()
+    # 標目が空の行すべてが対象。選べば選んだ行だけ
+    assert page.ai_target_rows() == [0, 1, 2, 3]
+    page.table.selectRow(1)
+    assert page.ai_target_rows() == [1]
+
+
+def test_schedule_ai_requires_key(app, win, tmp_path):
+    page = win.pages["schedule"]
+    page.accept_input(str(_numbered_folder(tmp_path)))
+    page._ask_ai()
+    assert not page.error.isHidden() and "APIキー" in page.error.text()
+
+
+def test_schedule_ai_fills_and_reports(app, win, tmp_path, monkeypatch):
+    import json
+    from ltl_prep.ai import batch, http
+    page = win.pages["schedule"]
+    page.accept_input(str(_numbered_folder(tmp_path)))
+    replies = iter([
+        {"content": [{"type": "text", "text": json.dumps(
+            {"title": "契約書", "author": "甲野", "date": "2023年4月1日", "purpose": "契約の成立"},
+            ensure_ascii=False)}]},
+        {"content": [{"type": "text", "text": "壊れた返事"}]},
+    ])
+
+    def fake_send(*a, **k):
+        try:
+            return next(replies)
+        except StopIteration:
+            raise http.AuthError("401") from None
+    orig = batch.read_fields
+    monkeypatch.setattr(batch, "read_fields", lambda *a, **k: orig(*a, send=fake_send, **k))
+    assert page.start_ai([0, 1, 2], "anthropic", "claude-sonnet-5-5", "k")
+    assert page.cancel_button.isVisibleTo(page)
+    _wait_idle(app, win.runner)
+    assert [page.cell(0, k) for k in ("title", "date", "author", "purpose")] == \
+        ["契約書", "R5.4.1", "甲野", "契約の成立"]
+    assert page.cell(1, "remark") == "読み取り失敗（AIの返答が形式外）"
+    assert page.cell(2, "title") == ""
+    assert not page.error.isHidden() and "APIキーが無効" in page.error.text() and "1件" in page.error.text()
+    assert page.has_unsaved()
+    assert page.cancel_button.isHidden()
+
+
+def test_close_asks_when_unsaved(app, win, tmp_path, _no_modal_dialogs):
+    page = win.pages["schedule"]
+    page.accept_input(str(_numbered_folder(tmp_path, ("甲001.pdf",))))
+    page.set_cell(0, "title", "請求書")
+    win.close()
+    assert any("書き出していません" in t for t in _no_modal_dialogs)
+
+
+def test_schedule_export_and_forward(app, win, tmp_path):
+    import openpyxl
+    d = _numbered_folder(tmp_path, ("甲001.pdf", "甲002.pdf"))
+    page = win.pages["schedule"]
+    page.accept_input(str(d))
+    page.set_cell(0, "title", '=HYPERLINK("x")')
+    page.set_cell(0, "date", "2024年3月15日")
+    page.set_cell(1, "title", "領収書")
+    assert page.has_unsaved()
+    page.run_button.click()
+    _wait_idle(app, win.runner)
+    assert page.error.isHidden(), page.error.text()
+    assert not page.has_unsaved()
+    out = __import__("pathlib").Path(page.last_output())
+    assert out.name == "束_番号付_証拠説明書"
+    ws = openpyxl.load_workbook(out / "証拠説明書.xlsx").active
+    assert ws["A12"].value == "甲001" and ws["C12"].value == "R6.3.15"
+    assert ws["B12"].data_type == "s"                  # 数式として扱わない
+    assert sorted(p.name for p in d.iterdir()) == ["甲001.pdf", "甲002.pdf"]   # 元フォルダは変えない
+
+    page.next_button.click()
+    assert win.current_key() == "rename"
+    rp = win.pages["rename"]
+    assert rp.folder.path() == str(d)
+    assert rp.schedule_file.path() == str(out / "証拠説明書.xlsx")
+
+
+def test_schedule_cancel(app, win, tmp_path, monkeypatch):
+    import threading
+    from ltl_prep.ai import batch
+    page = win.pages["schedule"]
+    page.accept_input(str(_numbered_folder(tmp_path)))
+    gate = threading.Event()
+
+    def slow_send(*a, **k):
+        gate.wait(5)
+        return {"content": [{"type": "text", "text": "{}"}]}
+    orig = batch.read_fields
+    monkeypatch.setattr(batch, "read_fields", lambda *a, **k: orig(*a, send=slow_send, **k))
+    page.start_ai([0, 1, 2], "anthropic", "m", "k")
+    page.cancel_button.click()
+    gate.set()
+    _wait_idle(app, win.runner)
+    assert "中止" in win.statusBar().currentMessage()
+
+
+def test_send_confirm_dialog_lists_files(app, tmp_path):
+    from ltl_prep.gui.pages.schedule import SendConfirmDialog
+    d = _numbered_folder(tmp_path, ("甲001.pdf",))
+    dlg = SendConfirmDialog(None, "openai", "gpt-6.2-sol", [("甲001", str(d / "甲001.pdf"))])
+    assert dlg.list.count() == 1 and "1ページ目" in dlg.list.item(0).text()
+    assert dlg.preview.pixmap() is not None and not dlg.preview.pixmap().isNull()
+    dlg_local = SendConfirmDialog(None, "ollama", "gemma3", [("甲001", str(d / "甲001.pdf"))])
+    assert dlg_local.send_button.text() == "読み取る"

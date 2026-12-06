@@ -60,6 +60,15 @@ class KeyStore:
                 return False
         return False
 
+    def is_saved(self, provider: str) -> bool:
+        """資格情報マネージャーに保存されているか（キーの値は返さない）。"""
+        if self._vault is None or provider not in STORABLE:
+            return False
+        try:
+            return bool(self._vault.get_password(SERVICE, provider))
+        except Exception:  # noqa: BLE001
+            return False
+
     def delete(self, provider: str) -> None:
         self._memory.pop(provider, None)
         if self._vault is not None and provider in STORABLE:

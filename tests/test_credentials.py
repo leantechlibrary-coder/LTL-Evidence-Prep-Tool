@@ -54,3 +54,30 @@ def test_delete_removes_everywhere_and_tolerates_missing():
     s.delete("anthropic")
     assert s.get("anthropic") == "" and v.data == {}
     s.delete("anthropic")   # 無くてもエラーにしない
+
+
+def test_is_saved_does_not_return_value():
+    from ltl_prep.credentials import KeyStore
+
+    class FakeVault:
+        def __init__(self):
+            self.d = {}
+
+        def get_password(self, s, u):
+            return self.d.get((s, u))
+
+        def set_password(self, s, u, p):
+            self.d[(s, u)] = p
+
+        def delete_password(self, s, u):
+            self.d.pop((s, u), None)
+    ks = KeyStore(vault=FakeVault())
+    assert ks.is_saved("anthropic") is False
+    ks.set("anthropic", "sk-x")
+    assert ks.is_saved("anthropic") is True
+    ks.set("openai", "k", remember=False)
+    assert ks.is_saved("openai") is False
+    assert ks.is_saved("bedrock") is False
+    ks.delete("anthropic")
+    assert ks.is_saved("anthropic") is False
+    assert KeyStore(use_os_vault=False).is_saved("anthropic") is False

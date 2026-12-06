@@ -1,26 +1,367 @@
-"""3. 証拠説明書作成支援の画面（中身は次の段階で実装）。"""
+"""3. 証拠説明書の画面。
 
+番号付きPDFのフォルダを読み、号証ごとの行を表に並べる。表は手で入力・修正できる。
+「AIで読み取る」を押すと、送るファイルの一覧と1ページ目の画像を確認画面で見せてから送る。
+読み取れなかった行は備考に理由を書き、手入力に回す。
+最後に「Excelに書き出す」で、新しいフォルダに証拠説明書.xlsx を作る。
+"""
 from __future__ import annotations
 
-from ..widgets import NoteBox, PathPicker
+import threading
+from pathlib import Path
+
+from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QImage, QPixmap
+from PyQt6.QtWidgets import (
+    QAbstractItemView, QDialog, QDialogButtonBox, QHBoxLayout, QHeaderView, QLabel,
+    QListWidget, QListWidgetItem, QMessageBox, QPushButton, QTableWidget,
+    QTableWidgetItem, QVBoxLayout,
+)
+
+from ...ai import batch, providers
+from ...core import safepath, schedule, split
+from ..widgets import NoteBox, PathPicker, sub_label
+from ..worker import Job
 from .base import Page
+
+OUTPUT_SUFFIX = "_証拠説明書"
+
+# 表の列（キー, 見出し, 編集できるか）
+COLUMNS = (
+    ("evidence_number", "号証", False),
+    ("title", "標目", True),
+    ("date", "作成年月日", True),
+    ("author", "作成者", True),
+    ("purpose", "立証趣旨", True),
+    ("remark", "備考", True),
+    ("file", "ファイル", False),
+)
+COL = {key: i for i, (key, _h, _e) in enumerate(COLUMNS)}
+AI_KEYS = ("title", "date", "author", "purpose")
+ROLE_PATH = Qt.ItemDataRole.UserRole + 1
+FAIL_PREFIX = "読み取り失敗"
+
+
+class SendConfirmDialog(QDialog):
+    """AIに送る前の確認。送り先・モデル・送るファイルの一覧と、選んだファイルの1ページ目を見せる。"""
+
+    def __init__(self, parent, provider: str, model: str, rows: list[tuple[str, str]]):
+        super().__init__(parent)
+        self.setWindowTitle("AIに送る内容の確認")
+        self.resize(760, 520)
+        lay = QVBoxLayout(self)
+        name = providers.DISPLAY_NAMES[provider]
+        if provider == providers.OLLAMA:
+            head = f"このPCの Ollama（{model}）で、次の{len(rows)}件の1ページ目を読み取ります。PCの外には送りません。"
+        else:
+            head = f"{name}（{model}）に、次の{len(rows)}件の1ページ目の画像を送ります。2ページ目以降は送りません。"
+        lay.addWidget(NoteBox(head))
+
+        mid = QHBoxLayout()
+        self.list = QListWidget()
+        for label, path in rows:
+            it = QListWidgetItem(f"{label or '（号証なし）'}　{Path(path).name}　— 1ページ目")
+            it.setData(ROLE_PATH, path)
+            self.list.addItem(it)
+        self.list.currentItemChanged.connect(self._show)
+        mid.addWidget(self.list, 1)
+        self.preview = QLabel()
+        self.preview.setObjectName("preview")
+        self.preview.setFixedSize(260, 360)
+        self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        mid.addWidget(self.preview)
+        lay.addLayout(mid, 1)
+        lay.addWidget(sub_label("一覧で選んだファイルの、送る画像（1ページ目）を右に表示しています。"))
+
+        btns = QDialogButtonBox()
+        self.send_button = btns.addButton("送信する" if provider != providers.OLLAMA else "読み取る",
+                                          QDialogButtonBox.ButtonRole.AcceptRole)
+        self.send_button.setObjectName("primary")
+        btns.addButton("やめる", QDialogButtonBox.ButtonRole.RejectRole)
+        btns.accepted.connect(self.accept)
+        btns.rejected.connect(self.reject)
+        lay.addWidget(btns)
+        if self.list.count():
+            self.list.setCurrentRow(0)
+
+    def _show(self, it, _prev=None) -> None:
+        if it is None:
+            return
+        path = it.data(ROLE_PATH)
+        gen = split.iter_thumbnails(path, 250)
+        try:
+            _i, w, h, stride, data = next(gen)
+        except Exception:  # noqa: BLE001
+            self.preview.setText("このPDFは表示できません\n（送らずに失敗として扱います）")
+            return
+        finally:
+            gen.close()
+        pm = QPixmap.fromImage(QImage(data, w, h, stride, QImage.Format.Format_RGB888).copy())
+        self.preview.setPixmap(pm.scaled(250, 350, Qt.AspectRatioMode.KeepAspectRatio,
+                                         Qt.TransformationMode.SmoothTransformation))
 
 
 class SchedulePage(Page):
     TITLE = "3. 証拠説明書"
     LEAD = ("番号付きのPDFから証拠説明書（Excel）の下書きを作ります。"
-            "AIに1ページ目を読ませて標目などを埋めることも、手入力で作ることもできます。")
-    RUN_LABEL = "証拠説明書を作る"
+            "表に直接入力できます。AIに1ページ目を読ませて埋めることもできます。")
+    RUN_LABEL = "Excelに書き出す"
     NEXT_LABEL = "ファイル名変換へ進む"
+    BODY_EXPANDS = True
 
     def build_body(self) -> None:
+        self.settings = self.context.get("settings")
+        self.keys = self.context.get("keys")
+        self._dirty = False
+        self._loading = False
+        self._loaded_folder = ""
+        self._cancel = threading.Event()
+
         self.folder = PathPicker("folder")
-        self.folder.changed.connect(lambda _: self.refresh())
+        self.folder.changed.connect(self._on_folder_changed)
         self.body.addWidget(self.folder)
-        self.body.addWidget(NoteBox("この画面は準備中です。"))
 
-    def accept_input(self, folder: str) -> None:
-        self.folder.set_path(folder)
+        ai_row = QHBoxLayout()
+        self.dest_label = sub_label()
+        ai_row.addWidget(self.dest_label, 1)
+        self.settings_button = QPushButton("送り先を変える…")
+        self.settings_button.clicked.connect(lambda: self.open_settings.emit())
+        ai_row.addWidget(self.settings_button)
+        self.ai_button = QPushButton("AIで読み取る…")
+        self.ai_button.setToolTip("選んだ行を読み取ります。選んでいなければ、標目が空の行をすべて読み取ります。")
+        self.ai_button.clicked.connect(self._ask_ai)
+        ai_row.addWidget(self.ai_button)
+        self.cancel_button = QPushButton("中止")
+        self.cancel_button.clicked.connect(self._cancel.set)
+        self.cancel_button.hide()
+        ai_row.addWidget(self.cancel_button)
+        self.body.addLayout(ai_row)
 
+        self.table = QTableWidget(0, len(COLUMNS))
+        self.table.setHorizontalHeaderLabels([h for _k, h, _e in COLUMNS])
+        self.table.verticalHeader().setVisible(False)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setWordWrap(True)
+        hh = self.table.horizontalHeader()
+        for i, w in enumerate((80, 170, 95, 130, 240, 110, 110)):
+            self.table.setColumnWidth(i, w)
+        hh.setSectionResizeMode(COL["purpose"], QHeaderView.ResizeMode.Stretch)
+        hh.setMinimumSectionSize(60)
+        self.table.itemChanged.connect(self._on_item_changed)
+        self.body.addWidget(self.table, 1)
+
+        self.body.addWidget(sub_label(
+            "作成年月日は「2024年3月15日」のように入れると、書き出すときに「R6.3.15」の形にします。"
+            "裁判所名・事件番号などの見出しは、書き出したExcelで入力してください。"))
+        self.refresh_destination()
+
+    # --- 送り先の表示 ---
+    def refresh_destination(self) -> None:
+        if self.settings is None:
+            self.dest_label.setText("")
+            return
+        p = self.settings.provider
+        model = self.settings.model(p) or "（未選択）"
+        self.dest_label.setText(f"AIの送り先：{providers.DISPLAY_NAMES[p]}　モデル：{model}")
+        self._update_ai_button()
+
+    def showEvent(self, e):  # noqa: N802 — 設定画面から戻ったときに表示を合わせる
+        self.refresh_destination()
+        super().showEvent(e)
+
+    # --- 読み込み ---
+    def _on_folder_changed(self, folder: str) -> None:
+        if self._loading:
+            return
+        if self._dirty and folder != self._loaded_folder:
+            ans = QMessageBox.question(
+                self, "証拠説明書",
+                "入力した内容をまだ書き出していません。別のフォルダを読み込むと、入力は消えます。読み込みますか？")
+            if ans != QMessageBox.StandardButton.Yes:
+                self._loading = True
+                try:
+                    if self._loaded_folder:
+                        self.folder.set_path(self._loaded_folder)
+                    else:
+                        self.folder.clear()
+                finally:
+                    self._loading = False
+                return
+        self.load_folder(folder)
+
+    def load_folder(self, folder: str) -> None:
+        self.clear_messages()
+        self._loading = True
+        try:
+            self.table.setRowCount(0)
+            items = schedule.collect_items(folder) if folder else []
+            for it in items:
+                self._append_row(it)
+        except OSError as exc:
+            self.show_error(f"フォルダを読めませんでした：{exc}")
+            items = []
+        finally:
+            self._loading = False
+        self._loaded_folder = folder
+        self._dirty = False
+        if folder and not items:
+            self.show_error("このフォルダにはPDFがありません。")
+        elif items:
+            self.status_message.emit(f"{len(items)}件の証拠を読み込みました。")
+        self._update_ai_button()
+        self.refresh()
+
+    def accept_input(self, folder: str, schedule_file: str = "") -> None:
+        if self.folder.path() and Path(folder) == Path(self.folder.path()):
+            self._on_folder_changed(self.folder.path())
+        else:
+            self.folder.set_path(folder)
+
+    def _append_row(self, it: schedule.EvidenceItem) -> None:
+        r = self.table.rowCount()
+        self.table.insertRow(r)
+        values = {"evidence_number": it.evidence_number, "title": it.title, "date": it.date,
+                  "author": it.author, "purpose": it.purpose, "remark": it.remark,
+                  "file": Path(it.path).name}
+        for key, _h, editable in COLUMNS:
+            cell = QTableWidgetItem(values[key])
+            if not editable:
+                cell.setFlags(cell.flags() & ~Qt.ItemFlag.ItemIsEditable)
+            if key == "evidence_number":
+                cell.setData(ROLE_PATH, it.path)
+                cell.setToolTip(it.path)
+            self.table.setItem(r, COL[key], cell)
+        self.table.setRowHeight(r, 56)
+
+    def _on_item_changed(self, _item) -> None:
+        if not self._loading:
+            self._dirty = True
+
+    # --- 表の読み書き ---
+    def row_path(self, r: int) -> str:
+        return self.table.item(r, COL["evidence_number"]).data(ROLE_PATH)
+
+    def cell(self, r: int, key: str) -> str:
+        it = self.table.item(r, COL[key])
+        return it.text() if it is not None else ""
+
+    def set_cell(self, r: int, key: str, value: str) -> None:
+        self.table.item(r, COL[key]).setText(value)
+
+    def items(self) -> list[schedule.EvidenceItem]:
+        out = []
+        for r in range(self.table.rowCount()):
+            out.append(schedule.EvidenceItem(
+                path=self.row_path(r),
+                evidence_number=self.cell(r, "evidence_number"),
+                title=self.cell(r, "title").strip(),
+                date=schedule.to_wareki(self.cell(r, "date").strip()),
+                author=self.cell(r, "author").strip(),
+                purpose=self.cell(r, "purpose").strip(),
+                remark=self.cell(r, "remark").strip(),
+            ))
+        return out
+
+    def has_unsaved(self) -> bool:
+        return self._dirty
+
+    # --- AIで読み取る ---
+    def ai_target_rows(self) -> list[int]:
+        """選んだ行。選んでいなければ標目が空の行すべて。"""
+        sel = sorted({i.row() for i in self.table.selectionModel().selectedRows()})
+        if sel:
+            return sel
+        return [r for r in range(self.table.rowCount()) if not self.cell(r, "title").strip()]
+
+    def _update_ai_button(self) -> None:
+        busy = self.runner is not None and self.runner.busy
+        self.ai_button.setEnabled(self.table.rowCount() > 0 and not busy)
+
+    def refresh(self) -> None:
+        super().refresh()
+        if hasattr(self, "ai_button"):
+            self._update_ai_button()
+
+    def _ask_ai(self) -> None:
+        self.clear_messages()
+        rows = self.ai_target_rows()
+        if not rows:
+            self.show_error("読み取る行がありません（標目がすべて埋まっています）。読み取り直す行を選んでから押してください。")
+            return
+        p = self.settings.provider
+        model = self.settings.model(p)
+        if not model:
+            self.show_error("モデルが選ばれていません。設定画面でモデルを選んでください。")
+            return
+        key = "" if p == providers.OLLAMA else self.keys.get(p)
+        if p != providers.OLLAMA and not key:
+            self.show_error(f"{providers.DISPLAY_NAMES[p]} のAPIキーが設定されていません。「送り先を変える…」から設定してください。")
+            return
+        listing = [(self.cell(r, "evidence_number"), self.row_path(r)) for r in rows]
+        dlg = SendConfirmDialog(self, p, model, listing)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        self.start_ai(rows, p, model, key)
+
+    def start_ai(self, rows: list[int], provider: str, model: str, key: str) -> bool:
+        """確認を経たあとの送信（テストからも呼ぶ）。"""
+        self._cancel.clear()
+        paths = [self.row_path(r) for r in rows]
+        job = Job(batch.read_fields, paths, provider, model, key,
+                  should_stop=self._cancel.is_set, with_progress=True)
+        self._ai_rows = rows
+        started = self.start_job(job, self._ai_done)
+        if started:
+            self.cancel_button.show()
+            self.ai_button.setEnabled(False)
+            self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        return started
+
+    def _ai_done(self, res: batch.BatchResult) -> None:
+        self.cancel_button.hide()
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.DoubleClicked
+                                   | QAbstractItemView.EditTrigger.EditKeyPressed
+                                   | QAbstractItemView.EditTrigger.AnyKeyPressed)
+        by_path = {self.row_path(r): r for r in self._ai_rows}
+        ok = failed = 0
+        for item in res.items:
+            r = by_path.get(item.path)
+            if r is None:
+                continue
+            if item.fields:
+                for k in AI_KEYS:
+                    self.set_cell(r, k, item.fields.get(k, ""))
+                if self.cell(r, "remark").startswith(FAIL_PREFIX):
+                    self.set_cell(r, "remark", "")
+                ok += 1
+            else:
+                self.set_cell(r, "remark", item.error)
+                failed += 1
+        msg = f"{ok}件を読み取りました。"
+        if failed:
+            msg += f" {failed}件は読み取れなかったので、備考に理由を書きました。手で入力してください。"
+        left = len(self._ai_rows) - len(res.items)
+        if res.cancelled:
+            msg += f" 中止したため、{left}件は読み取っていません。"
+        self.status_message.emit(msg)
+        if res.stopped:
+            self.show_error(res.stopped + (f"（{left}件は読み取っていません）" if left else ""))
+        self._update_ai_button()
+
+    # --- 書き出し ---
     def can_run(self) -> bool:
-        return False
+        return hasattr(self, "table") and self.table.rowCount() > 0 and bool(self._loaded_folder)
+
+    def run(self) -> None:
+        items = self.items()
+        folder = self._loaded_folder
+
+        def write():
+            out_dir = safepath.make_output_dir(folder, OUTPUT_SUFFIX)
+            return schedule.write_schedule_xlsx(items, out_dir)
+        self.start_job(Job(write), self._written)
+
+    def _written(self, dest) -> None:
+        self._dirty = False
+        self.show_result(f"証拠説明書を書き出しました：{dest}", Path(dest).parent,
+                         forward_folder=self._loaded_folder, forward_extra=str(dest))

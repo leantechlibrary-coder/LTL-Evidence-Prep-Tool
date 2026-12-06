@@ -24,8 +24,10 @@ class RenamePage(Page):
         self.body.addWidget(self.schedule_file)
         self.body.addWidget(NoteBox("この画面は準備中です。"))
 
-    def accept_input(self, folder: str) -> None:
+    def accept_input(self, folder: str, schedule_file: str = "") -> None:
         self.folder.set_path(folder)
+        if schedule_file:
+            self.schedule_file.set_path(schedule_file)
 
     def can_run(self) -> bool:
         return False
