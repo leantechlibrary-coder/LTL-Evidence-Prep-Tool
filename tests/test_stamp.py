@@ -177,3 +177,86 @@ def test_execute_stamps_corrupt_file_fails_alone(stamp_dir):
     res = st.plan_stamps(str(stamp_dir))
     out = st.execute_stamps(res["plan"], str(stamp_dir))
     assert len(out["files"]) == 2 and [f["src"] for f in out["failed"]] == ["甲003.pdf"]
+
+
+# --- 画面用：並び順での採番 -------------------------------------------------------
+
+from ltl_prep.core.stamp import (  # noqa: E402
+    build_order_plan, list_pdfs, number_in_order, execute_stamps as _exec,
+)
+
+
+@pytest.mark.parametrize("flags, start, expected", [
+    ([], 1, []),
+    ([False, False, False], 1, [(1, 0), (2, 0), (3, 0)]),
+    # 枝番の直前は「の1」、印の付いたものが「の2」以降（移植元と同じ）
+    ([False, True, False], 1, [(1, 1), (1, 2), (2, 0)]),
+    ([False, True, True, False, True], 3, [(3, 1), (3, 2), (3, 3), (4, 1), (4, 2)]),
+    # 先頭は印があっても枝番にしない
+    ([True, False], 1, [(1, 0), (2, 0)]),
+    ([True, True], 1, [(1, 1), (1, 2)]),
+])
+def test_number_in_order(flags, start, expected):
+    assert number_in_order(flags, start) == expected
+
+
+@pytest.mark.parametrize("start", [0, -1, 10000, True, "1", 1.0])
+def test_number_in_order_rejects_bad_start(start):
+    with pytest.raises(ValueError):
+        number_in_order([False], start)
+
+
+def test_number_in_order_rejects_overflow():
+    with pytest.raises(ValueError):
+        number_in_order([False, False], 9999)
+
+
+def test_list_pdfs_natural_order(tmp_path):
+    for n in ("束_10.pdf", "束_2.pdf", "束_1.PDF", "メモ.txt"):
+        (tmp_path / n).write_bytes(b"x")
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "束_0.pdf").write_bytes(b"x")
+    assert [p.name for p in list_pdfs(str(tmp_path))] == ["束_1.PDF", "束_2.pdf", "束_10.pdf"]
+    with pytest.raises(ValueError):
+        list_pdfs(str(tmp_path / "none"))
+
+
+def test_build_order_plan(tmp_path):
+    entries = [
+        {"path": str(tmp_path / "a.pdf"), "branch": False, "rotate": 0},
+        {"path": str(tmp_path / "b.pdf"), "branch": True, "rotate": 450},
+        {"path": str(tmp_path / "c.pdf"), "branch": False},
+    ]
+    plan = build_order_plan(entries, "乙", 2, "gou")
+    assert [e["evidence_number"] for e in plan] == ["乙第2号証の1", "乙第2号証の2", "乙第3号証"]
+    assert [e["out_name"] for e in plan] == ["乙002-1.pdf", "乙002-2.pdf", "乙003.pdf"]
+    assert [e["rotate"] for e in plan] == [0, 90, 0]
+    assert plan[0]["src_name"] == "a.pdf"
+    # num3 書式と当事者記号の正規化
+    assert build_order_plan(entries[:1], "乙ａ")[0]["evidence_number"] == "乙A001"
+
+
+@pytest.mark.parametrize("prefix", ["", "../甲", "甲/", "a" * 11, "甲\x00"])
+def test_build_order_plan_rejects_bad_prefix(tmp_path, prefix):
+    with pytest.raises(ValueError):
+        build_order_plan([{"path": str(tmp_path / "a.pdf")}], prefix)
+
+
+def test_build_order_plan_rejects_bad_rotation(tmp_path):
+    with pytest.raises(ValueError):
+        build_order_plan([{"path": str(tmp_path / "a.pdf"), "rotate": 45}], "甲")
+
+
+def test_execute_order_plan_with_progress(tmp_path):
+    src = tmp_path / "束_分割"
+    src.mkdir()
+    for n in ("束_001.pdf", "束_002.pdf", "束_003.pdf"):
+        make_pdf(src / n)
+    entries = [{"path": str(p), "branch": i == 1} for i, p in enumerate(list_pdfs(str(src)))]
+    plan = build_order_plan(entries, "甲")
+    seen = []
+    res = _exec(plan, str(src), progress=lambda d, t: seen.append((d, t)))
+    assert res["failed"] == []
+    assert res["files"] == ["甲001-1.pdf", "甲001-2.pdf", "甲002.pdf"]
+    assert seen[0] == (0, 3) and seen[-1] == (3, 3)
+    assert sorted(p.name for p in src.iterdir()) == ["束_001.pdf", "束_002.pdf", "束_003.pdf"]

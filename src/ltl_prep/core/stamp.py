@@ -13,6 +13,9 @@
   plan_stamps(folder, ...)                                     … フォルダ全PDFの刻印計画（読み取り専用）
   stamp_one(src, dst, stamp_text, ...)                         … 1ファイルを刻印して新規保存＋検証
   execute_stamps(plan, folder, ...)                            … 計画どおり一式を出力
+  list_pdfs(folder)                                            … フォルダ直下のPDF（自然順）
+  number_in_order(branch_flags, start)                         … 並び順と枝番の印から採番（画面用）
+  build_order_plan(entries, prefix, start, style)              … 画面の並びから刻印計画を作る
 
 刻印フォントは同梱の LTL Evidence Sans（サブセット埋め込み）。フォントが見つからない環境や
 収録外の文字を含むテキストでは PyMuPDF 内蔵の "japan" フォントへ自動で切り替える。
@@ -413,15 +416,19 @@ OUTPUT_SUFFIX = "_番号付"
 
 def execute_stamps(plan: List[dict], folder: str, font_size: int = 16,
                    font_color: Tuple[float, float, float] = (1, 0, 0),
-                   do_print: bool = True) -> dict:
-    """plan_stamps の plan どおりに一式を「元フォルダ名_番号付」へ出力する。
+                   do_print: bool = True, progress=None) -> dict:
+    """plan_stamps / build_order_plan の plan どおりに一式を「元フォルダ名_番号付」へ出力する。
 
     1件の失敗では止めない。戻り値: {"output_dir", "files", "failed"}。
+    progress(済み件数, 全件数) を渡すと1件ごとに呼ぶ。
     """
     out_dir = safepath.make_output_dir(folder, OUTPUT_SUFFIX)
     files: List[str] = []
     failed: List[dict] = []
-    for e in plan:
+    total = len(plan)
+    for i, e in enumerate(plan):
+        if progress is not None:
+            progress(i, total)
         try:
             dst = safepath.safe_output_path(out_dir, e["out_name"])
             stamp_one(e["src_path"], dst, e["evidence_number"],
@@ -429,4 +436,92 @@ def execute_stamps(plan: List[dict], folder: str, font_size: int = 16,
             files.append(e["out_name"])
         except Exception as ex:  # noqa: BLE001 - 1件失敗で全体を止めない
             failed.append({"src": e["src_name"], "error": str(ex)})
+    if progress is not None:
+        progress(total, total)
     return {"output_dir": str(out_dir), "files": files, "failed": failed}
+
+
+# ---------------------------------------------------------------------------
+# 画面用：並び順での採番
+#
+# 移植元GUI（pdf_evidence_marker.py の generate_evidence_numbers）の規則をそのまま持つ:
+#   - 上から順に主番号を振る（開始番号から）。
+#   - 「枝番」の印が付いたファイルは、直前のファイルと同じ主番号の枝番になる。
+#   - 枝番が続く直前の（印のない）ファイルは「の1」になり、印の付いたファイルが「の2」「の3」…。
+#     枝番なしの親番号は作らない（すべて並列の枝番）。
+#   - 先頭のファイルは親がいないので、印が付いていても枝番にしない。
+# ---------------------------------------------------------------------------
+
+def _natural_key(name: str):
+    """「束_2」が「束_10」より前に来る並べ方（数字の部分を数として比べる）。"""
+    return [(0, int(t), "") if t.isdigit() else (1, 0, t.casefold())
+            for t in re.split(r"(\d+)", normalize_alnum(name)) if t]
+
+
+def list_pdfs(folder: str) -> List[Path]:
+    """フォルダ直下のPDFを自然順で返す（サブフォルダは見ない）。"""
+    folder_p = Path(folder)
+    if not folder_p.is_dir():
+        raise ValueError(f"フォルダが見つかりません: {folder_p}")
+    pdfs = [p for p in folder_p.iterdir() if p.is_file() and p.suffix.lower() == ".pdf"]
+    return sorted(pdfs, key=lambda p: _natural_key(p.name))
+
+
+MAX_MAIN_NUMBER = 9999
+
+
+def number_in_order(branch_flags: List[bool], start: int = 1) -> List[Tuple[int, int]]:
+    """各ファイルの (主番号, 枝番) を返す。枝番 0 は枝番なし。"""
+    if isinstance(start, bool) or not isinstance(start, int) or not 1 <= start <= MAX_MAIN_NUMBER:
+        raise ValueError(f"開始番号は1〜{MAX_MAIN_NUMBER}で指定してください。")
+    flags = [bool(f) for f in branch_flags]
+    if flags:
+        flags[0] = False
+    result: List[Tuple[int, int]] = []
+    main = start - 1
+    branch = 0
+    for i, is_branch in enumerate(flags):
+        if is_branch:
+            branch += 1
+        else:
+            main += 1
+            branch = 1 if i + 1 < len(flags) and flags[i + 1] else 0
+        result.append((main, branch))
+    if result and result[-1][0] > MAX_MAIN_NUMBER:
+        raise ValueError(f"番号が{MAX_MAIN_NUMBER}を超えます。開始番号かファイル数を見直してください。")
+    return result
+
+
+def build_order_plan(entries: List[dict], prefix: str, start: int = 1,
+                     style: str = "num3") -> List[dict]:
+    """画面の並びから刻印計画を作る（書き込みなし）。
+
+    entries: 上から順に {"path": str, "branch": bool, "rotate": int}。
+    戻り値は execute_stamps に渡せる plan（src_name / src_path / evidence_number / out_name / rotate）。
+    接頭辞・回転・開始番号が不正なら ValueError。
+    """
+    pf = validate_prefix(prefix)
+    if pf is None:
+        raise ValueError(f"証拠の種別「{prefix}」は使えません（10文字以内、記号 \\ / : * ? \" < > | . は不可）。")
+    if style not in ("num3", "gou"):
+        raise ValueError(f"印字書式が不正です: {style}")
+    numbers = number_in_order([e.get("branch", False) for e in entries], start)
+    plan: List[dict] = []
+    seen: set = set()
+    for e, (main, branch) in zip(entries, numbers):
+        rotate = _normalize_rotation(e.get("rotate", 0))
+        if rotate is None:
+            raise ValueError(f"回転は90度単位で指定してください: {e.get('rotate')}")
+        src = Path(e["path"])
+        out_name = make_filename(pf, main, branch)
+        if out_name in seen:   # 規則上起きないが、出力名の重複は必ず止める
+            raise ValueError(f"出力名が重複します: {out_name}")
+        seen.add(out_name)
+        plan.append({
+            "src_name": src.name,
+            "src_path": str(src),
+            "evidence_number": format_stamp_text(pf, main, branch, style),
+            "out_name": out_name,
+            "rotate": rotate,
+        })
+    return plan

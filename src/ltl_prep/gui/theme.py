@@ -103,6 +103,11 @@ QFrame#panel {{
     border: 1px solid {BORDER};
     border-radius: 4px;
 }}
+QLabel#preview {{
+    background: {BG};
+    border: 1px solid {BORDER};
+    border-radius: 4px;
+}}
 QFrame#footer {{
     background: {PANEL};
     border: none;
@@ -116,7 +121,7 @@ QFrame#note {{
 QFrame#note QLabel {{
     background: transparent;
 }}
-QLineEdit, QComboBox, QSpinBox, QPlainTextEdit, QTextEdit {{
+QLineEdit, QComboBox, QPlainTextEdit, QTextEdit {{
     background: {PANEL};
     border: 1px solid {BORDER};
     border-radius: 3px;
@@ -124,10 +129,11 @@ QLineEdit, QComboBox, QSpinBox, QPlainTextEdit, QTextEdit {{
     selection-background-color: {NAV_SELECTED};
     selection-color: {NAV_SELECTED_TEXT};
 }}
+/* QSpinBox はスタイルシートを当てると上下ボタンの描画が崩れるため、Fusion の既定に任せる */
 QLineEdit:read-only {{
     background: {BG};
 }}
-QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QPlainTextEdit:focus, QTextEdit:focus {{
+QLineEdit:focus, QComboBox:focus, QPlainTextEdit:focus, QTextEdit:focus {{
     border: 1px solid {NAV_SELECTED};
 }}
 QPushButton {{

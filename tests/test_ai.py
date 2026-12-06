@@ -173,7 +173,6 @@ def test_short_key_bad_region_rejected():
 
 # ---- 実際のHTTP（自PCの 11434 番に仮のサーバを立てて確かめる）----
 
-import socket
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
