@@ -140,9 +140,11 @@ def test_ollama_refuses_other_families():
 
 def test_lmstudio_refuses_other_families():
     with pytest.raises(ValueError, match="Gemma"):
-        P.build_request(P.LMSTUDIO, "qwen/qwen2.5-vl-7b", "", PNG)
+        P.build_request(P.LMSTUDIO, "meta/llama-4-scout", "", PNG)
     with pytest.raises(ValueError, match="Gemma"):
-        P.build_request(P.LMSTUDIO, "gemma-fan/qwen", "", PNG)   # 発行元の名前でなく、モデル名で見る
+        P.build_request(P.LMSTUDIO, "gemma-fan/llava", "", PNG)   # 発行元の名前でなく、モデル名で見る
+    P.build_request(P.LMSTUDIO, "qwen/qwen4-35b-a3b", "", PNG)     # Qwen は使える
+    P.build_request(P.OLLAMA, "qwen4:35b-a3b", "", PNG)
 
 
 def test_list_lmstudio_vision_models():
@@ -151,11 +153,13 @@ def test_list_lmstudio_vision_models():
         return {"models": [
             {"type": "llm", "key": "google/gemma-4-26b-a4b", "capabilities": {"vision": True}},
             {"type": "llm", "key": "google/gemma-3-1b", "capabilities": {"vision": False}},
-            {"type": "llm", "key": "qwen/qwen2.5-vl-7b", "capabilities": {"vision": True}},
+            {"type": "llm", "key": "qwen/qwen4-35b-a3b", "capabilities": {"vision": True}},
+            {"type": "llm", "key": "qwen/qwen4-35b-a3b@iq3_xxs", "capabilities": {"vision": False}},   # mmproj なし
+            {"type": "llm", "key": "meta/llama-4-scout", "capabilities": {"vision": True}},
             {"type": "embedding", "key": "gemma-embed"},
             {"type": "llm", "key": "bad name", "capabilities": {"vision": True}},
         ]}
-    assert P.list_lmstudio_vision_models(send=fake_send) == ["google/gemma-4-26b-a4b"]
+    assert P.list_lmstudio_vision_models(send=fake_send) == ["google/gemma-4-26b-a4b", "qwen/qwen4-35b-a3b"]
 
 
 def test_list_lmstudio_vision_models_old_api():
@@ -176,10 +180,12 @@ def test_list_ollama_vision_models():
     def fake_send(url, payload, headers, timeout, method="POST"):
         if url.endswith("/api/tags"):
             return {"models": [{"name": "gemma4:12b"}, {"name": "gemma3:1b"}, {"name": "gpt-oss:20b"},
-                               {"name": "qwen2.5vl:7b"}, {"name": "bad name"}]}
-        caps = {"gemma4:12b": ["completion", "vision"], "gemma3:1b": ["completion"]}
+                               {"name": "qwen4:35b-a3b"}, {"name": "qwen4:text-only"},
+                               {"name": "llava:7b"}, {"name": "bad name"}]}
+        caps = {"gemma4:12b": ["completion", "vision"], "gemma3:1b": ["completion"],
+                "qwen4:text-only": ["completion"]}
         return {"capabilities": caps.get(payload["model"], ["completion", "vision"])}
-    assert P.list_ollama_vision_models(send=fake_send) == ["gemma4:12b"]
+    assert P.list_ollama_vision_models(send=fake_send) == ["gemma4:12b", "qwen4:35b-a3b"]
 
 
 # ---- Bedrock 短期キー ----

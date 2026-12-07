@@ -155,7 +155,7 @@ packaging/
 ### Ollama（ローカルLLM）の扱い
 - 証拠の画像をPCの外に出したくない利用者向け。APIキー・課金は不要。
 - 接続先は 127.0.0.1 / localhost に固定する。任意のURLを入力できると外部送信の抜け道になるため。
-- 選べるモデルは Gemma 系の画像対応モデルだけ。Ollama のモデル一覧から、名前が許可した系統に当たり、かつ画像入力に対応するものだけを表示する。
+- 選べるモデルは Gemma 系・Qwen 系の画像対応モデルだけ（Qwen は 2026-12-07 に追加。Opuさん希望）。Ollama のモデル一覧から、名前が許可した系統に当たり、かつ画像入力に対応するものだけを表示する。
   - OpenAI の公開モデル（gpt-oss）は公式には画像入力に対応していないため対象外。非公式の画像対応版も対象外。
   - 名前は利用者が付け替えられるので厳密な制限ではない。目的は動作確認済みのモデルだけを案内することで、データ漏えい対策ではない（自PC内で完結するため）。
   - 良い公開モデルが出たら候補の系統を追加する。
@@ -165,10 +165,11 @@ packaging/
 - 追加時期は4社の実装が安定した後を想定（未確定）。
 
 ### LM Studio（ローカルLLM）の扱い
-- Ollama と同じ位置づけ（このPC内で完結、APIキー・課金なし、Gemma 系の画像対応モデルだけ）。GPU（Vulkan。AMD の内蔵GPUでも）を使いやすいので、Ollama が CPU だけで遅いPC向け（2026-12-07 Opuさん決定）。
+- Ollama と同じ位置づけ（このPC内で完結、APIキー・課金なし、Gemma 系・Qwen 系の画像対応モデルだけ）。GPU（Vulkan。AMD の内蔵GPUでも）を使いやすいので、Ollama が CPU だけで遅いPC向け（2026-12-07 Opuさん決定）。
 - 接続先は `http://127.0.0.1:1234`（LM Studio の既定のポート）に固定する。ポートを変えた LM Studio、ネットワークに公開した別のPCの LM Studio には接続しない。
 - 読み取りは OpenAI 互換の `/v1/chat/completions`（画像は data URL）。キーは送らない。返答は他社と同じスキーマで検証する。
-- モデル一覧は LM Studio の `/api/v1/models` で、名前（発行元を除いた部分）が gemma で始まり `capabilities.vision` が true のものだけ。古い LM Studio は `/api/v0/models` の type が vlm のもの。
+- モデル一覧は LM Studio の `/api/v1/models` で、名前（発行元を除いた部分）が gemma か qwen で始まり `capabilities.vision` が true のものだけ。古い LM Studio は `/api/v0/models` の type が vlm のもの。
+- 画像対応はモデルの名前でなく、LM Studio・Ollama が返す画像対応の情報で判定する。GGUF のモデルは画像用の部品（mmproj）がないと画像を読めず、そのときは一覧に出ない。
 - 画面で案内すること：Developer 画面でローカルサーバーを起動する。「Serve on Local Network」（ネットワークに公開）はオフのまま（オンだと同じネットワークのほかの機器からこのPCのモデルを使える。既定は localhost だけ）。「Require Authentication」もオフのまま（このアプリはキーを送らない。オンなら止めて案内する）。
 
 ### Bedrock の扱い

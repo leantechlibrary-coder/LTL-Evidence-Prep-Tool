@@ -54,7 +54,7 @@ _LMSTUDIO_MODEL_RE = re.compile(
     r"^[A-Za-z0-9][A-Za-z0-9._\-]*(/[A-Za-z0-9][A-Za-z0-9._\-]*)?(@[A-Za-z0-9._\-]+)?$"
 )
 # このPCの中のモデルで許す系統（名前の先頭）。docs/design.md「Ollama の扱い」
-OLLAMA_ALLOWED_FAMILIES = ("gemma",)
+OLLAMA_ALLOWED_FAMILIES = ("gemma", "qwen")   # Gemma（Google）と Qwen（Alibaba）。どちらも Apache-2.0 系の公開モデル
 
 
 def is_local(provider: str) -> bool:
@@ -62,7 +62,7 @@ def is_local(provider: str) -> bool:
 
 
 def is_allowed_local_model(provider: str, model: str) -> bool:
-    """Gemma 系だけ許す。LM Studio は「google/gemma-…」のように発行元が付くので、最後の部分で見る。"""
+    """Gemma 系・Qwen 系だけ許す。LM Studio は「google/gemma-…」「qwen/qwen4-…」のように発行元が付くので、最後の部分で見る。"""
     name = model.lower()
     if provider == LMSTUDIO:
         name = name.rsplit("/", 1)[-1]
@@ -155,7 +155,7 @@ def build_request(provider: str, model: str, key: str, png: bytes, prompt: str =
             CLOUD_TIMEOUT,
         )
     if not is_allowed_local_model(provider, model):
-        raise ValueError(f"{DISPLAY_NAMES[provider]} で使えるのは Gemma 系の画像対応モデルだけです。")
+        raise ValueError(f"{DISPLAY_NAMES[provider]} で使えるのは Gemma 系・Qwen 系の画像対応モデルだけです。")
     if provider == LMSTUDIO:
         # OpenAI 互換の chat/completions。LM Studio の既定ではキーは要らない
         return Request(
@@ -256,7 +256,7 @@ def list_ollama_vision_models(send=http.send_json) -> list[str]:
 # ---- LM Studio のモデル一覧 --------------------------------------------------
 
 def list_lmstudio_vision_models(send=http.send_json) -> list[str]:
-    """このPCの LM Studio に入っているモデルのうち、Gemma 系で画像に対応するものだけを返す。
+    """このPCの LM Studio に入っているモデルのうち、Gemma 系・Qwen 系で画像に対応するものだけを返す。
 
     新しい LM Studio は /api/v1/models（capabilities.vision）、古いものは /api/v0/models（type が vlm）。
     """
