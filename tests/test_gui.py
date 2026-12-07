@@ -623,6 +623,54 @@ def test_schedule_page_loads_rows(app, win, tmp_path):
     assert page.ai_target_rows() == [1]
 
 
+def test_schedule_preview_follows_selection(app, win, tmp_path, monkeypatch):
+    from conftest import make_pdf
+    d = _numbered_folder(tmp_path)
+    make_pdf(d / "甲003.pdf", pages=3, text="三")
+    page = win.pages["schedule"]
+    page.accept_input(str(d))
+    pv = page.preview
+    assert pv.path() == "" and not pv.open_button.isEnabled()
+    r = [page.cell(i, "evidence_number") for i in range(page.table.rowCount())].index("甲003")
+    page.table.setCurrentCell(r, 1)
+    assert pv.path() == page.row_path(r) and pv.page_count() == 3 and pv.page() == 0
+    assert not pv.prev_button.isEnabled() and pv.next_button.isEnabled()
+    pv.next_button.click()
+    pv.next_button.click()
+    assert pv.page() == 2 and not pv.next_button.isEnabled()
+    w0 = pv.image.pixmap().width()
+    pv.zoom_in_button.click()
+    assert pv.image.pixmap().width() > w0
+    # 別の行を選ぶと1ページ目から
+    page.table.setCurrentCell(0, 1)
+    assert pv.path() == page.row_path(0) and pv.page() == 0
+    # 「PDFを開く」はいつものビューアで開くだけ
+    opened = []
+    monkeypatch.setattr("ltl_prep.gui.preview.QDesktopServices.openUrl", lambda url: opened.append(url))
+    pv.open_button.click()
+    assert [Path(u.toLocalFile()) for u in opened] == [Path(page.row_path(0))]
+    # 隠せる
+    page.preview_button.click()
+    assert pv.isHidden() and page.preview_button.text() == "プレビューを表示"
+    page.preview_button.click()
+    assert not pv.isHidden()
+    # 読み込み直すと消える
+    page.load_folder(str(d))
+    assert pv.path() == ""
+
+
+def test_preview_does_not_open_non_pdf(app, tmp_path, monkeypatch):
+    from ltl_prep.gui.preview import PdfPreview
+    exe = tmp_path / "x.exe"
+    exe.write_bytes(b"MZ")
+    pv = PdfPreview()
+    pv.set_pdf(str(exe))
+    opened = []
+    monkeypatch.setattr("ltl_prep.gui.preview.QDesktopServices.openUrl", lambda url: opened.append(url))
+    pv.open_external()
+    assert opened == [] and pv.image.text() == "このPDFは表示できません"
+
+
 def test_schedule_ai_requires_key(app, win, tmp_path):
     page = win.pages["schedule"]
     page.accept_input(str(_numbered_folder(tmp_path)))

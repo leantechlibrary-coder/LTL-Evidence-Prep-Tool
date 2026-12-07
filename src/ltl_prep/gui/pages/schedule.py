@@ -4,6 +4,7 @@
 「AIで読み取る」を押すと、送るファイルの一覧と1ページ目の画像を確認画面で見せてから送る。
 読み取れなかった行は備考に理由を書き、手入力に回す。
 最後に「Excelに書き出す」で、新しいフォルダに証拠説明書.xlsx を作る。
+表の右には、選んだ行のPDFのプレビューを出す（手入力しながら見るため。隠すこともできる）。
 """
 from __future__ import annotations
 
@@ -14,12 +15,13 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QImage, QPixmap
 from PyQt6.QtWidgets import (
     QAbstractItemView, QDialog, QDialogButtonBox, QHBoxLayout, QHeaderView, QLabel,
-    QListWidget, QListWidgetItem, QMessageBox, QPushButton, QTableWidget,
+    QListWidget, QListWidgetItem, QMessageBox, QPushButton, QSplitter, QTableWidget,
     QTableWidgetItem, QVBoxLayout,
 )
 
 from ...ai import batch, providers
 from ...core import safepath, schedule, split
+from ..preview import PdfPreview
 from ..widgets import NoteBox, PathPicker, sub_label
 from ..worker import Job
 from .base import Page
@@ -131,6 +133,10 @@ class SchedulePage(Page):
         self.ai_button.setToolTip("選んだ行を読み取ります。選んでいなければ、標目が空の行をすべて読み取ります。")
         self.ai_button.clicked.connect(self._ask_ai)
         ai_row.addWidget(self.ai_button)
+        self.preview_button = QPushButton("プレビューを隠す")
+        self.preview_button.setToolTip("表の右に、選んだ行のPDFを表示します。")
+        self.preview_button.clicked.connect(self._toggle_preview)
+        ai_row.addWidget(self.preview_button)
         self.cancel_button = QPushButton("中止")
         self.cancel_button.clicked.connect(self._cancel.set)
         self.cancel_button.hide()
@@ -148,7 +154,18 @@ class SchedulePage(Page):
         hh.setSectionResizeMode(COL["purpose"], QHeaderView.ResizeMode.Stretch)
         hh.setMinimumSectionSize(60)
         self.table.itemChanged.connect(self._on_item_changed)
-        self.body.addWidget(self.table, 1)
+        self.table.currentCellChanged.connect(self._on_current_changed)
+
+        # 表の右に、選んだ行のPDFを出す（手入力しながら証拠を見るため）
+        self.preview = PdfPreview()
+        self.splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.splitter.setChildrenCollapsible(False)
+        self.splitter.addWidget(self.table)
+        self.splitter.addWidget(self.preview)
+        self.splitter.setStretchFactor(0, 1)
+        self.splitter.setStretchFactor(1, 0)
+        self.splitter.setSizes([700, 320])
+        self.body.addWidget(self.splitter, 1)
 
         self.body.addWidget(sub_label(
             "作成年月日は「2024年3月15日」のように入れると、書き出すときに「R6.3.15」の形にします。"
@@ -194,6 +211,7 @@ class SchedulePage(Page):
         self._loading = True
         try:
             self.table.setRowCount(0)
+            self.preview.set_pdf("")
             items = schedule.collect_items(folder) if folder else []
             for it in items:
                 self._append_row(it)
@@ -232,6 +250,15 @@ class SchedulePage(Page):
                 cell.setToolTip(it.path)
             self.table.setItem(r, COL[key], cell)
         self.table.setRowHeight(r, 56)
+
+    def _on_current_changed(self, row: int, _col: int, _prev_row: int, _prev_col: int) -> None:
+        it = self.table.item(row, COL["evidence_number"]) if 0 <= row < self.table.rowCount() else None
+        self.preview.set_pdf(it.data(ROLE_PATH) if it is not None else "")
+
+    def _toggle_preview(self) -> None:
+        show = self.preview.isHidden()
+        self.preview.setVisible(show)
+        self.preview_button.setText("プレビューを隠す" if show else "プレビューを表示")
 
     def _on_item_changed(self, _item) -> None:
         if not self._loading:
@@ -357,7 +384,7 @@ class SchedulePage(Page):
         folder = self._loaded_folder
 
         def write():
-            out_dir = safepath.make_output_dir(folder, OUTPUT_SUFFIX)
+            out_dir = safepath.make_output_dir(folder, OUTPUT_SUFFIX, safepath.STEP_SCHEDULE)
             return schedule.write_schedule_xlsx(items, out_dir)
         self.start_job(Job(write), self._written)
 

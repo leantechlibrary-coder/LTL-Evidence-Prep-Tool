@@ -45,6 +45,30 @@ def test_make_output_dir_never_reuses(tmp_path):
     assert d1.is_dir() and d2.is_dir()
 
 
+def test_make_output_dir_inside_workspace(tmp_path):
+    step1 = tmp_path / "束_書証準備" / "1_分割"
+    step1.mkdir(parents=True)
+    d1 = sp.make_output_dir(step1, "_番号付", sp.STEP_STAMP)
+    d2 = sp.make_output_dir(step1, "_番号付", sp.STEP_STAMP)
+    assert d1 == tmp_path / "束_書証準備" / "2_番号付"
+    assert d2 == tmp_path / "束_書証準備" / "2_番号付_2"
+    # やり直した段階フォルダ（2_番号付_2）から先へ進んでも、同じ作業フォルダの中に作る
+    d3 = sp.make_output_dir(d2, "_提出用", sp.STEP_RENAME)
+    assert d3 == tmp_path / "束_書証準備" / "4_提出用"
+
+
+@pytest.mark.parametrize("parent, name", [
+    ("事件A", "1_分割"),          # 親が作業フォルダではない
+    ("束_書証準備", "分割"),       # 段階フォルダの名前ではない
+    ("束_書証準備", "5_その他"),
+])
+def test_make_output_dir_outside_workspace_uses_suffix(tmp_path, parent, name):
+    src = tmp_path / parent / name
+    src.mkdir(parents=True)
+    d = sp.make_output_dir(src, "_番号付", sp.STEP_STAMP)
+    assert d == tmp_path / parent / (name + "_番号付")
+
+
 def test_safe_output_path_contains_and_refuses_overwrite(tmp_path):
     out = tmp_path / "out"
     out.mkdir()
