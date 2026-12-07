@@ -58,8 +58,9 @@ class SendConfirmDialog(QDialog):
         self.resize(760, 520)
         lay = QVBoxLayout(self)
         name = providers.DISPLAY_NAMES[provider]
-        if provider == providers.OLLAMA:
-            head = f"このPCの Ollama（{model}）で、次の{len(rows)}件の1ページ目を読み取ります。PCの外には送りません。"
+        if providers.is_local(provider):
+            app = "Ollama" if provider == providers.OLLAMA else "LM Studio"
+            head = f"このPCの {app}（{model}）で、次の{len(rows)}件の1ページ目を読み取ります。PCの外には送りません。"
         else:
             head = f"{name}（{model}）に、次の{len(rows)}件の1ページ目の画像を送ります。2ページ目以降は送りません。"
         lay.addWidget(NoteBox(head))
@@ -81,7 +82,7 @@ class SendConfirmDialog(QDialog):
         lay.addWidget(sub_label("一覧で選んだファイルの、送る画像（1ページ目）を右に表示しています。"))
 
         btns = QDialogButtonBox()
-        self.send_button = btns.addButton("送信する" if provider != providers.OLLAMA else "読み取る",
+        self.send_button = btns.addButton("読み取る" if providers.is_local(provider) else "送信する",
                                           QDialogButtonBox.ButtonRole.AcceptRole)
         self.send_button.setObjectName("primary")
         btns.addButton("やめる", QDialogButtonBox.ButtonRole.RejectRole)
@@ -352,8 +353,8 @@ class SchedulePage(Page):
         if not model:
             self.show_error("モデルが選ばれていません。設定画面でモデルを選んでください。")
             return
-        key = "" if p == providers.OLLAMA else self.keys.get(p)
-        if p != providers.OLLAMA and not key:
+        key = "" if providers.is_local(p) else self.keys.get(p)
+        if not providers.is_local(p) and not key:
             self.show_error(f"{providers.DISPLAY_NAMES[p]} のAPIキーが設定されていません。「送り先を変える…」から設定してください。")
             return
         listing = [(self.cell(r, "evidence_number"), self.row_path(r)) for r in rows]

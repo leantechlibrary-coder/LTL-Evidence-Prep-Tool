@@ -80,7 +80,7 @@ packaging/
 - 秘密でない設定（送り先の会社・会社ごとのモデル名）だけは QSettings（Windows ではレジストリの HKCU 配下）に保存する。読み出した値は検証し、おかしければ既定値に戻す。
 
 ### 5.2 通信
-- 通信は `ai/` 配下だけ。`endpoints.py` にない宛先には接続しない。Ollama は 127.0.0.1 / localhost のみ（ループバックなので HTTP）。
+- 通信は `ai/` 配下だけ。`endpoints.py` にない宛先には接続しない。Ollama・LM Studio は 127.0.0.1 / localhost の決まったポート（11434 / 1234）のみ（ループバックなので HTTP）。
 - 外部への通信は HTTPS のみ。証明書検証を無効にする設定は作らない。
 - 送るのは利用者が選んだPDFの1ページ目の画像だけ。送信前に一覧で確認を取る。
 - タイムアウトと再試行回数を固定する。認証エラーは全体を止める。それ以外のエラーは該当ファイルだけ失敗扱いにする（移行元の挙動を引き継ぐ）。
@@ -163,6 +163,13 @@ packaging/
 - 精度と速度はモデルとPCの性能次第であることを画面で案内する。
 - モデルの画像対応は Ollama の /api/show が返す capabilities に "vision" があるかで判定する。
 - 追加時期は4社の実装が安定した後を想定（未確定）。
+
+### LM Studio（ローカルLLM）の扱い
+- Ollama と同じ位置づけ（このPC内で完結、APIキー・課金なし、Gemma 系の画像対応モデルだけ）。GPU（Vulkan。AMD の内蔵GPUでも）を使いやすいので、Ollama が CPU だけで遅いPC向け（2026-12-07 Opuさん決定）。
+- 接続先は `http://127.0.0.1:1234`（LM Studio の既定のポート）に固定する。ポートを変えた LM Studio、ネットワークに公開した別のPCの LM Studio には接続しない。
+- 読み取りは OpenAI 互換の `/v1/chat/completions`（画像は data URL）。キーは送らない。返答は他社と同じスキーマで検証する。
+- モデル一覧は LM Studio の `/api/v1/models` で、名前（発行元を除いた部分）が gemma で始まり `capabilities.vision` が true のものだけ。古い LM Studio は `/api/v0/models` の type が vlm のもの。
+- 画面で案内すること：Developer 画面でローカルサーバーを起動する。「Serve on Local Network」（ネットワークに公開）はオフのまま（オンだと同じネットワークのほかの機器からこのPCのモデルを使える。既定は localhost だけ）。「Require Authentication」もオフのまま（このアプリはキーを送らない。オンなら止めて案内する）。
 
 ### Bedrock の扱い
 - 対応するのは Bedrock の短期APIキーだけ。利用者が AWS コンソールで発行して貼り付ける。

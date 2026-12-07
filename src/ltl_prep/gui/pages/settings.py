@@ -2,8 +2,9 @@
 
 - APIキーは Windows 資格情報マネージャーにだけ保存する（credentials.KeyStore）。保存したキーは画面に出さない。
 - Bedrock は短期キーだけ。保存せず、アプリを閉じると消える。期限とリージョンを表示する。
-- Ollama はこのPC内で完結する。モデルの一覧は「このPCのモデルを調べる」を押したときだけ取りに行く
-  （起動時に通信しない）。
+- Ollama・LM Studio はこのPC内で完結する（127.0.0.1 の決まったポートだけ）。モデルの一覧は
+  「このPCのモデルを調べる」を押したときだけ取りに行く（起動時に通信しない）。
+- LM Studio は「ネットワークに公開」（Serve on Local Network）をオフのまま使うよう案内する。
 """
 from __future__ import annotations
 
@@ -31,6 +32,12 @@ def describe_destination(provider: str) -> str:
     if provider == providers.OLLAMA:
         return ("このPCの中の Ollama で読み取ります。証拠の画像はPCの外に出ません。"
                 "精度と速度は、モデルとPCの性能によります。")
+    if provider == providers.LMSTUDIO:
+        return ("このPCの中の LM Studio で読み取ります。証拠の画像はPCの外に出ません。\n"
+                "LM Studio の Developer 画面でローカルサーバーを起動してください（ポートは既定の1234）。\n"
+                "「Serve on Local Network」（ネットワークに公開）はオフのままにしてください。オンにすると、"
+                "同じネットワークのほかの機器からこのPCのモデルを使えるようになります（既定はオフ）。\n"
+                "「Require Authentication」もオフのまま使います（このアプリはキーを送りません）。")
     name = providers.DISPLAY_NAMES[provider]
     return f"各PDFの1ページ目の画像を {name} に送って読み取ります。送る前に、送るファイルの一覧を確認できます。"
 
@@ -163,14 +170,14 @@ class SettingsPage(Page):
             if m and self.model_combo.findText(m) < 0:
                 self.model_combo.addItem(m)
         self.model_combo.setCurrentText(current)
-        is_ollama = p == providers.OLLAMA
-        self.ollama_search.setVisible(is_ollama)
-        if is_ollama:
+        is_local = providers.is_local(p)
+        self.ollama_search.setVisible(is_local)
+        if is_local:
             self.model_note.setText("Gemma 系の画像対応モデルだけ使えます。「このPCのモデルを調べる」で一覧を出せます。")
         else:
             self.model_note.setText(f"既定は {default}。一覧にないモデルは名前を入力して「モデルを保存」を押してください。")
 
-        needs_key = not is_ollama
+        needs_key = not is_local
         for w in (self.key_label, self.key_status, self.key_edit, self.key_show,
                   self.remember, self.key_save, self.key_delete, self.key_note):
             w.setVisible(needs_key)
@@ -192,7 +199,7 @@ class SettingsPage(Page):
     def _show_key_status(self) -> None:
         p = self.provider()
         key = self.keys.get(p)
-        if p == providers.OLLAMA:
+        if providers.is_local(p):
             return
         if not key:
             self.key_status.setText("未設定")
@@ -247,6 +254,9 @@ class SettingsPage(Page):
         self.changed.emit()
 
     def _search_ollama(self) -> None:
+        p = self.provider()
+        app = "Ollama" if p == providers.OLLAMA else "LM Studio"
+        lister = providers.list_ollama_vision_models if p == providers.OLLAMA else providers.list_lmstudio_vision_models
         self.settings_error.hide()
         self.ollama_search.setEnabled(False)
 
@@ -258,19 +268,21 @@ class SettingsPage(Page):
             if current in models:
                 self.model_combo.setCurrentText(current)
             if not models:
+                example = "gemma3" if p == providers.OLLAMA else "Gemma 4 など"
                 self.settings_error.setText(
-                    "使えるモデルが見つかりませんでした。Ollama で Gemma 系の画像対応モデル"
-                    "（例：gemma3）を入れてから、もう一度調べてください。")
+                    f"使えるモデルが見つかりませんでした。{app} で Gemma 系の画像対応モデル"
+                    f"（例：{example}）を入れてから、もう一度調べてください。")
                 self.settings_error.show()
             else:
                 self.status_message.emit(f"{len(models)}個のモデルが見つかりました。")
 
         def failed(_msg: str):
             self.ollama_search.setEnabled(True)
-            self.settings_error.setText("このPCの Ollama に接続できませんでした。Ollama が起動しているか確かめてください。")
+            what = "Ollama が起動しているか" if p == providers.OLLAMA else "LM Studio のローカルサーバーが起動しているか（ポート1234）"
+            self.settings_error.setText(f"このPCの {app} に接続できませんでした。{what}確かめてください。")
             self.settings_error.show()
 
-        if self.runner is None or not self.runner.start(Job(providers.list_ollama_vision_models), done, failed):
+        if self.runner is None or not self.runner.start(Job(lister), done, failed):
             self.ollama_search.setEnabled(True)
             self.settings_error.setText("ほかの処理が終わるまでお待ちください。")
             self.settings_error.show()
