@@ -2,6 +2,8 @@
 
 番号付きPDFのフォルダを読み、号証ごとの行を表に並べる。表は手で入力・修正できる。
 「AIで読み取る」を押すと、送るファイルの一覧と1ページ目の画像を確認画面で見せてから送る。
+「PCの中で読み取る」は、AIを使わず1ページ目の文字（なければローカルOCR）から下書きを作る。
+空の欄だけを埋め、確かでない欄は薄い黄色にする（手で直すと色は消える）。
 読み取れなかった行は備考に理由を書き、手入力に回す。
 最後に「Excelに書き出す」で、新しいフォルダに証拠説明書.xlsx を作る。
 表の右には、選んだ行のPDFのプレビューを出す（手入力しながら見るため。隠すこともできる）。
@@ -12,7 +14,7 @@ import threading
 from pathlib import Path
 
 from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QImage, QPixmap
+from PyQt6.QtGui import QBrush, QColor, QImage, QPixmap
 from PyQt6.QtWidgets import (
     QAbstractItemView, QDialog, QDialogButtonBox, QHBoxLayout, QHeaderView, QLabel,
     QListWidget, QListWidgetItem, QMessageBox, QPushButton, QSplitter, QTableWidget,
@@ -20,7 +22,8 @@ from PyQt6.QtWidgets import (
 )
 
 from ...ai import batch, providers
-from ...core import safepath, schedule, split
+from ...core import safepath, schedule, schedule_local, split
+from .. import theme
 from ..preview import PdfPreview
 from ..widgets import NoteBox, PathPicker, sub_label
 from ..worker import Job
@@ -42,6 +45,8 @@ COL = {key: i for i, (key, _h, _e) in enumerate(COLUMNS)}
 AI_KEYS = ("title", "date", "author", "purpose")
 ROLE_PATH = Qt.ItemDataRole.UserRole + 1
 FAIL_PREFIX = "読み取り失敗"
+ROLE_GUESS = Qt.ItemDataRole.UserRole + 2   # PCの中で推定した、確かでない欄
+GUESS_TIP = "PCの中で推定した下書きです。PDFと見比べて確かめてください（直すと色は消えます）。"
 
 
 class SendConfirmDialog(QDialog):
@@ -118,6 +123,7 @@ class SchedulePage(Page):
         self._loading = False
         self._loaded_folder = ""
         self._cancel = threading.Event()
+        self._filling = False
 
         self.folder = PathPicker("folder")
         self.folder.changed.connect(self._on_folder_changed)
@@ -133,6 +139,12 @@ class SchedulePage(Page):
         self.ai_button.setToolTip("選んだ行を読み取ります。選んでいなければ、標目が空の行をすべて読み取ります。")
         self.ai_button.clicked.connect(self._ask_ai)
         ai_row.addWidget(self.ai_button)
+        self.local_button = QPushButton("PCの中で読み取る")
+        self.local_button.setToolTip(
+            "AIを使わず、1ページ目の文字（文字がなければこのPCの中のOCR）から下書きを作ります。"
+            "空の欄だけを埋め、確かでない欄は黄色にします。対象の行はAIで読み取るときと同じです。")
+        self.local_button.clicked.connect(self._ask_local)
+        ai_row.addWidget(self.local_button)
         self.preview_button = QPushButton("プレビューを隠す")
         self.preview_button.setToolTip("表の右に、選んだ行のPDFを表示します。")
         self.preview_button.clicked.connect(self._toggle_preview)
@@ -260,9 +272,25 @@ class SchedulePage(Page):
         self.preview.setVisible(show)
         self.preview_button.setText("プレビューを隠す" if show else "プレビューを表示")
 
-    def _on_item_changed(self, _item) -> None:
-        if not self._loading:
-            self._dirty = True
+    def _on_item_changed(self, item) -> None:
+        if self._loading:
+            return
+        self._dirty = True
+        if not self._filling and item is not None and item.data(ROLE_GUESS):
+            self._unmark_guess(item)   # 人が直した（確かめた）欄は色を消す
+
+    def _mark_guess(self, item) -> None:
+        item.setData(ROLE_GUESS, True)
+        item.setBackground(QBrush(QColor(theme.NOTE_BG)))
+        item.setToolTip(GUESS_TIP)
+
+    def _unmark_guess(self, item) -> None:
+        item.setData(ROLE_GUESS, None)
+        item.setData(Qt.ItemDataRole.BackgroundRole, None)
+        item.setToolTip("")
+
+    def guessed_keys(self, r: int) -> set[str]:
+        return {k for k in AI_KEYS if self.table.item(r, COL[k]).data(ROLE_GUESS)}
 
     # --- 表の読み書き ---
     def row_path(self, r: int) -> str:
@@ -306,6 +334,7 @@ class SchedulePage(Page):
     def _update_ai_button(self) -> None:
         busy = self.runner is not None and self.runner.busy
         self.ai_button.setEnabled(self.table.rowCount() > 0 and not busy)
+        self.local_button.setEnabled(self.table.rowCount() > 0 and not busy)
 
     def refresh(self) -> None:
         super().refresh()
@@ -376,6 +405,67 @@ class SchedulePage(Page):
         self.status_message.emit(msg)
         if res.stopped:
             self.show_error(res.stopped + (f"（{left}件は読み取っていません）" if left else ""))
+        self._update_ai_button()
+
+    # --- PCの中で読み取る（AIなし） ---
+    def _ask_local(self) -> None:
+        self.clear_messages()
+        rows = self.ai_target_rows()
+        if not rows:
+            self.show_error("読み取る行がありません（標目がすべて埋まっています）。読み取り直す行を選んでから押してください。")
+            return
+        self.start_local(rows)
+
+    def start_local(self, rows: list[int]) -> bool:
+        self._cancel.clear()
+        paths = [self.row_path(r) for r in rows]
+        job = Job(schedule_local.draft_many, paths, should_stop=self._cancel.is_set, with_progress=True)
+        self._ai_rows = rows
+        started = self.start_job(job, self._local_done)
+        if started:
+            self.cancel_button.show()
+            self.ai_button.setEnabled(False)
+            self.local_button.setEnabled(False)
+            self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        return started
+
+    def _local_done(self, results: list[schedule_local.DraftResult]) -> None:
+        self.cancel_button.hide()
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.DoubleClicked
+                                   | QAbstractItemView.EditTrigger.EditKeyPressed
+                                   | QAbstractItemView.EditTrigger.AnyKeyPressed)
+        by_path = {self.row_path(r): r for r in self._ai_rows}
+        filled = unsure = failed = 0
+        self._filling = True
+        try:
+            for res in results:
+                r = by_path.get(res.path)
+                if r is None:
+                    continue
+                if res.draft is None:
+                    if not self.cell(r, "remark").strip():
+                        self.set_cell(r, "remark", f"{FAIL_PREFIX}（{res.error}）")
+                    failed += 1
+                    continue
+                for k, v in res.draft.fields().items():
+                    if not v or self.cell(r, k).strip():
+                        continue   # 分からない欄・入力済みの欄はそのまま
+                    self.set_cell(r, k, v)
+                    filled += 1
+                    if k not in res.draft.sure:
+                        self._mark_guess(self.table.item(r, COL[k]))
+                        unsure += 1
+        finally:
+            self._filling = False
+        msg = f"{len(results) - failed}件を読み取り、{filled}欄を埋めました。"
+        if unsure:
+            msg += f" 黄色の{unsure}欄は確かでないので、PDFと見比べてください。"
+        if failed:
+            msg += f" {failed}件は読み取れませんでした（備考に理由）。"
+        left = len(self._ai_rows) - len(results)
+        if left:
+            msg += f" 中止したため、{left}件は読み取っていません。"
+        self.status_message.emit(msg)
         self._update_ai_button()
 
     # --- 書き出し ---
