@@ -606,7 +606,7 @@ def test_schedule_preview_follows_selection(app, win, tmp_path, monkeypatch):
     opened = []
     monkeypatch.setattr("ltl_prep.gui.preview.QDesktopServices.openUrl", lambda url: opened.append(url))
     pv.open_button.click()
-    assert [u.toLocalFile() for u in opened] == [page.row_path(0)]
+    assert [Path(u.toLocalFile()) for u in opened] == [Path(page.row_path(0))]
     # 隠せる
     page.preview_button.click()
     assert pv.isHidden() and page.preview_button.text() == "プレビューを表示"
