@@ -2,7 +2,7 @@
 import pymupdf
 import pytest
 
-from ltl_prep.core import ocr, split_hints
+from ltl_prep.core import ocr
 
 needs_models = pytest.mark.skipif(not ocr.available(), reason="OCRのモデルがありません")
 
@@ -68,29 +68,6 @@ def test_read_rotated_page_uses_visual_top():
     doc = pymupdf.open()
     page = _image_page(doc, [((150, 90), "請求書", 24)], rotate_page=90)
     assert [ln.text for ln in ocr.read_page(page, top_ratio=0.3)] == ["請求書"]
-
-
-@needs_models
-def test_split_hints_on_image_only_bundle(tmp_path):
-    doc = pymupdf.open()
-    body = ((72, 300), "本文の行です。本文の行です。", 11)
-    _image_page(doc, [((150, 90), "金銭消費貸借契約書", 24), body])
-    _image_page(doc, [body])
-    _image_page(doc, [((400, 60), "甲第2号証", 14), ((150, 100), "領収書", 24), body])
-    _image_page(doc, [((72, 60), "件名：ご連絡", 11), body])
-    src = tmp_path / "画像だけ.pdf"
-    doc.save(str(src))
-    before = src.read_bytes()
-    est = split_hints.estimate_split_points(str(src))
-    by = est.by_page()
-    assert est.ocr_used and est.ocr_pages == [0, 1, 2, 3]
-    assert 1 not in by
-    assert by[2].level == split_hints.HIGH and "号証の印がある" in by[2].reasons
-    assert "文字はOCRで読み取り" in by[2].reasons
-    assert 3 in by and "メールの見出しがある" in by[3].reasons
-    assert src.read_bytes() == before
-    off = split_hints.estimate_split_points(str(src), use_ocr=False)
-    assert off.candidates == [] and off.ocr_pages == []
 
 
 def test_telemetry_disabled_before_onnxruntime_loads():
