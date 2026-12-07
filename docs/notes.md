@@ -302,3 +302,12 @@ Opuさんが最後まで通しで使ってみての相談から、次の2つを�
 - 試し用の書類は印字がきれいで配置も素直なので、実際のスキャンより易しい。実際の束で確かめてから採用を決める。
 - テストは328件通過（ほかに1件は Windows だけ。分割候補を外した後）。
 
+## 2026-12-07（LM Studio を送り先に追加）
+
+- Opuさんの希望：Ollama は Opuさんの PC（Ryzen 9 8945HS・Radeon 780M・32GB）で CPU だけで動き遅かった。LM Studio なら Vulkan で内蔵GPUを使えるので、Gemma 4 を試したい。
+- 堅牢性の確認：LM Studio のローカルサーバーは既定で localhost だけで待ち受け、認証も既定でオフ（公式の docs：developer/core/server/serve-on-network、developer/core/authentication）。「Serve on Local Network」を利用者がオンにしない限り、ほかの機器からは使えない。
+- 決めたこと：送り先「LM Studio（このPC内）」を足す。接続先は 127.0.0.1:1234 に固定（任意のURL・ポートは受け付けない）。キーは送らない。モデルは Ollama と同じく Gemma 系の画像対応だけ。返答の検証は他社と同じ。新しい依存はない。
+- 設定画面に、ローカルサーバーの起動と「Serve on Local Network」「Require Authentication」をオフのままにすることを書いた。認証がオンで 401 が返ったら、全体を止めてその設定を案内する。
+- CLAUDE.md の通信先の決まりに LM Studio を足した。
+- テストは344件通過（ほかに1件は Windows だけ）。
+

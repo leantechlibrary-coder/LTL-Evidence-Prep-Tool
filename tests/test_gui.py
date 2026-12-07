@@ -711,6 +711,17 @@ def test_settings_ollama_hides_key(app, win):
     assert win.settings.provider == "ollama"
 
 
+def test_settings_lmstudio_hides_key_and_explains(app, win):
+    page = win.pages["settings"]
+    page.provider_combo.setCurrentIndex(page.provider_combo.findData("lmstudio"))
+    assert page.key_edit.isHidden() and not page.ollama_search.isHidden()
+    assert "Serve on Local Network" in page.dest_label.text() and "1234" in page.dest_label.text()
+    assert win.settings.provider == "lmstudio"
+    page.model_combo.setCurrentText("google/gemma-4-26b-a4b")
+    page._save_model()
+    assert win.settings.model("lmstudio") == "google/gemma-4-26b-a4b"
+
+
 def test_settings_bad_model_shows_error(app, win):
     page = win.pages["settings"]
     page.model_combo.setCurrentText("bad model!")
@@ -921,6 +932,8 @@ def test_send_confirm_dialog_lists_files(app, tmp_path):
     assert dlg.preview.pixmap() is not None and not dlg.preview.pixmap().isNull()
     dlg_local = SendConfirmDialog(None, "ollama", "gemma3", [("甲001", str(d / "甲001.pdf"))])
     assert dlg_local.send_button.text() == "読み取る"
+    dlg_lms = SendConfirmDialog(None, "lmstudio", "google/gemma-4-26b-a4b", [("甲001", str(d / "甲001.pdf"))])
+    assert dlg_lms.send_button.text() == "読み取る"
 
 
 # --- ファイル名変換 -----------------------------------------------------------------

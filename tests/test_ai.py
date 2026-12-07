@@ -33,6 +33,8 @@ def make_short_key(region="ap-northeast-1", signed=None, expires=43200):
     "https://bedrock-runtime.ap-northeast-1.amazonaws.com/model/x/converse",
     "http://127.0.0.1:11434/api/chat",
     "http://localhost:11434/api/tags",
+    "http://127.0.0.1:1234/v1/chat/completions",
+    "http://localhost:1234/api/v1/models",
 ])
 def test_allowed_urls(url):
     assert endpoints.is_allowed_url(url)
@@ -47,6 +49,9 @@ def test_allowed_urls(url):
     "https://bedrock-runtime.evil.amazonaws.com/x",   # リージョン形式でない
     "http://192.168.1.5:11434/api/chat",              # 自PC以外の Ollama
     "http://127.0.0.1:8080/api/chat",                 # 別のポート
+    "http://192.168.1.5:1234/v1/chat/completions",    # 自PC以外の LM Studio（ネットワークに公開したもの）
+    "http://0.0.0.0:1234/v1/models",
+    "https://127.0.0.1:1234/v1/models",
     "file:///etc/passwd",
 ])
 def test_blocked_urls(url):
@@ -71,6 +76,10 @@ def test_send_json_refuses_blocked_url_without_connecting():
     (P.OLLAMA, "gemma4:12b", True),
     (P.OLLAMA, "library/gemma3:4b", True),
     (P.OLLAMA, "../gemma", False),
+    (P.LMSTUDIO, "google/gemma-4-26b-a4b", True),
+    (P.LMSTUDIO, "gemma-3-12b-it@q4_k_m", True),
+    (P.LMSTUDIO, "google/../gemma", False),
+    (P.LMSTUDIO, "a/b/c", False),
 ])
 def test_model_name_validation(provider, model, ok):
     assert P.is_valid_model_name(provider, model) is ok
@@ -84,13 +93,15 @@ FAKE_RESPONSES = {
     P.GOOGLE: {"candidates": [{"content": {"parts": [{"text": GOOD}]}}]},
     P.BEDROCK: {"output": {"message": {"content": [{"text": GOOD}]}}},
     P.OLLAMA: {"message": {"content": GOOD}},
+    P.LMSTUDIO: {"choices": [{"index": 0, "message": {"role": "assistant", "content": GOOD}}]},
 }
+LOCAL_MODELS = {P.OLLAMA: "gemma4:12b", P.LMSTUDIO: "google/gemma-4-26b-a4b"}
 
 
 @pytest.mark.parametrize("provider", P.PROVIDERS)
 def test_extract_fields_roundtrip(provider):
     key = make_short_key() if provider == P.BEDROCK else "sk-test-key"
-    model = "gemma4:12b" if provider == P.OLLAMA else P.DEFAULT_MODELS[provider]
+    model = LOCAL_MODELS.get(provider) or P.DEFAULT_MODELS[provider]
     sent = {}
 
     def fake_send(url, payload, headers, timeout, method="POST"):
@@ -103,8 +114,9 @@ def test_extract_fields_roundtrip(provider):
     assert base64.b64encode(PNG).decode() in json.dumps(sent["payload"])
     if provider == P.BEDROCK:
         assert "ap-northeast-1" in sent["url"] and sent["headers"]["Authorization"].startswith("Bearer bedrock-api-key-")
-    if provider == P.OLLAMA:
+    if P.is_local(provider):
         assert sent["headers"] == {}   # キーを送らない
+        assert sent["url"].startswith("http://127.0.0.1:")
     if provider == P.OPENAI:
         assert sent["payload"]["store"] is False
 
@@ -124,6 +136,40 @@ def test_unexpected_response_shape():
 def test_ollama_refuses_other_families():
     with pytest.raises(ValueError, match="Gemma"):
         P.build_request(P.OLLAMA, "gpt-oss:20b", "", PNG)
+
+
+def test_lmstudio_refuses_other_families():
+    with pytest.raises(ValueError, match="Gemma"):
+        P.build_request(P.LMSTUDIO, "qwen/qwen2.5-vl-7b", "", PNG)
+    with pytest.raises(ValueError, match="Gemma"):
+        P.build_request(P.LMSTUDIO, "gemma-fan/qwen", "", PNG)   # 発行元の名前でなく、モデル名で見る
+
+
+def test_list_lmstudio_vision_models():
+    def fake_send(url, payload, headers, timeout, method="GET"):
+        assert url == "http://127.0.0.1:1234/api/v1/models" and payload is None
+        return {"models": [
+            {"type": "llm", "key": "google/gemma-4-26b-a4b", "capabilities": {"vision": True}},
+            {"type": "llm", "key": "google/gemma-3-1b", "capabilities": {"vision": False}},
+            {"type": "llm", "key": "qwen/qwen2.5-vl-7b", "capabilities": {"vision": True}},
+            {"type": "embedding", "key": "gemma-embed"},
+            {"type": "llm", "key": "bad name", "capabilities": {"vision": True}},
+        ]}
+    assert P.list_lmstudio_vision_models(send=fake_send) == ["google/gemma-4-26b-a4b"]
+
+
+def test_list_lmstudio_vision_models_old_api():
+    def fake_send(url, payload, headers, timeout, method="GET"):
+        if url.endswith("/api/v1/models"):
+            raise http.ModelNotFoundError("404")
+        return {"data": [{"id": "gemma-3-12b-it", "type": "vlm"}, {"id": "gemma-3-1b-it", "type": "llm"}]}
+    assert P.list_lmstudio_vision_models(send=fake_send) == ["gemma-3-12b-it"]
+
+
+def test_lmstudio_auth_error_explains_setting():
+    from ltl_prep.ai import batch
+    msg = batch._fatal_message(http.AuthError("x"), P.LMSTUDIO)
+    assert "Require Authentication" in msg
 
 
 def test_list_ollama_vision_models():
@@ -241,3 +287,17 @@ def test_http_refuses_oversized_response(local_server):
     # 上限で読むのをやめるため、相手側の切断として検出される場合もある。どちらでも受け取らないこと。
     with pytest.raises(http.ProviderError):
         http.send_json(local_server + "/big", {}, {}, 5.0)
+
+
+def test_http_roundtrip_lmstudio_port():
+    try:
+        srv = HTTPServer(("127.0.0.1", endpoints.LMSTUDIO_PORT), _Handler)
+    except OSError:
+        pytest.skip("1234番ポートが使用中")
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        assert http.send_json(endpoints.LMSTUDIO_BASE + "/v1/chat/completions", {"a": 1}, {}, 5.0) == {"echo": {"a": 1}}
+    finally:
+        srv.shutdown()
+        srv.server_close()

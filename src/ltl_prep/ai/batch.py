@@ -35,6 +35,9 @@ def _fatal_message(exc: Exception, provider: str) -> str | None:
     if isinstance(exc, BedrockKeyError):
         return str(exc)
     if isinstance(exc, http.AuthError):
+        if provider == providers.LMSTUDIO:
+            return ("LM Studio が認証を求めています。このアプリはキーを送らないので、"
+                    "LM Studio の Server Settings で「Require Authentication」をオフにしてください。")
         return f"{name} のAPIキーが無効です。設定画面でキーを確かめてください。"
     if isinstance(exc, http.ModelNotFoundError):
         return f"{name} で指定したモデルが見つかりません。設定画面でモデル名を変えてください。"
