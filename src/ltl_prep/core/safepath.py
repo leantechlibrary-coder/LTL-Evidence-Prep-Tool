@@ -77,19 +77,20 @@ def validate_filename(name: str) -> None:
 
 
 # 作業フォルダ：PDF分割から続けて進めたときの出力を1か所にまとめる。
-#   束.pdf → 束_書証準備/1_分割/ → 2_番号付/ → 3_証拠説明書/ → 4_提出用/
+#   束.pdf → 束_書証準備/（0_墨消し/ →）1_分割/ → 2_番号付/ → 3_証拠説明書/ → 4_提出用/
 # 何も消さず、段階ごとのフォルダはそのまま残す（やり直しがきく）。並ぶフォルダが1つになり、
 # 名前を継ぎ足さないのでパスも長くならない。
 WORKSPACE_SUFFIX = "_書証準備"
+STEP_REDACT = "0_墨消し"
 STEP_SPLIT = "1_分割"
 STEP_STAMP = "2_番号付"
 STEP_SCHEDULE = "3_証拠説明書"
 STEP_RENAME = "4_提出用"
-_STEP_RE = re.compile(r"^[1-4]_")
+_STEP_RE = re.compile(r"^[0-4]_")
 
 
 def is_step_folder(folder: str | os.PathLike) -> bool:
-    """作業フォルダ（…_書証準備）の直下にある段階フォルダ（1_… 〜 4_…）か。"""
+    """作業フォルダ（…_書証準備）の直下にある段階フォルダ（0_… 〜 4_…）か。"""
     p = Path(folder)
     return bool(_STEP_RE.match(p.name)) and p.parent.name.endswith(WORKSPACE_SUFFIX)
 

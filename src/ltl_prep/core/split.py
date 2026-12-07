@@ -7,6 +7,7 @@
 
 出力: 元PDFと同じフォルダに作業フォルダ「元ファイル名_書証準備」を作り、その中の「1_分割」に
 「元ファイル名_001.pdf」「元ファイル名_002.pdf」… を書く。元PDFは変更しない。上書きしない。
+墨消しの出力（作業フォルダの 0_墨消し の中のPDF）を分けるときは、同じ作業フォルダの「1_分割」に書く。
 番号付与以降の画面は、この作業フォルダの中に 2_番号付・3_証拠説明書・4_提出用 を作る。
 """
 from __future__ import annotations
@@ -68,7 +69,10 @@ def split_pdf(src: str, split_starts) -> SplitResult:
             raise ValueError("パスワードで保護されたPDFのため処理できません。")
         ranges = compute_ranges(doc.page_count, split_starts)
 
-        work_dir = safepath.make_unique_dir(src_p.parent, stem + safepath.WORKSPACE_SUFFIX)
+        if src_p.parent.name.startswith(safepath.STEP_REDACT) and safepath.is_step_folder(src_p.parent):
+            work_dir = src_p.parent.parent    # 墨消しの出力から来たときは、同じ作業フォルダに入れる
+        else:
+            work_dir = safepath.make_unique_dir(src_p.parent, stem + safepath.WORKSPACE_SUFFIX)
         out_dir = safepath.make_unique_dir(work_dir, safepath.STEP_SPLIT)
         files: list[str] = []
         for i, (start, end) in enumerate(ranges, 1):
