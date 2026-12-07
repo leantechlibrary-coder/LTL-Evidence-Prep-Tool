@@ -173,7 +173,8 @@ class SettingsPage(Page):
         is_local = providers.is_local(p)
         self.ollama_search.setVisible(is_local)
         if is_local:
-            self.model_note.setText("Gemma 系の画像対応モデルだけ使えます。「このPCのモデルを調べる」で一覧を出せます。")
+            self.model_note.setText("Gemma 系・Qwen 系の画像対応モデルだけ使えます。「このPCのモデルを調べる」で一覧を出せます。"
+                "画像を読むには、モデルの画像用の部品（mmproj）も入っている必要があります。")
         else:
             self.model_note.setText(f"既定は {default}。一覧にないモデルは名前を入力して「モデルを保存」を押してください。")
 
@@ -268,9 +269,9 @@ class SettingsPage(Page):
             if current in models:
                 self.model_combo.setCurrentText(current)
             if not models:
-                example = "gemma3" if p == providers.OLLAMA else "Gemma 4 など"
+                example = "gemma3・qwen4" if p == providers.OLLAMA else "Gemma 4・Qwen4 など"
                 self.settings_error.setText(
-                    f"使えるモデルが見つかりませんでした。{app} で Gemma 系の画像対応モデル"
+                    f"使えるモデルが見つかりませんでした。{app} で Gemma 系・Qwen 系の画像対応モデル"
                     f"（例：{example}）を入れてから、もう一度調べてください。")
                 self.settings_error.show()
             else:
