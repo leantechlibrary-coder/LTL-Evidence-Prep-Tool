@@ -5,8 +5,9 @@
   例）全10ページで [3, 7] → 1〜3ページ／4〜7ページ／8〜10ページ の3ファイル。
   先頭ページ（0）を指定しても意味は変わらない（無視する）。
 
-出力: 元PDFと同じフォルダに「元ファイル名_分割」という新しいフォルダを作り、
+出力: 元PDFと同じフォルダに作業フォルダ「元ファイル名_書証準備」を作り、その中の「1_分割」に
 「元ファイル名_001.pdf」「元ファイル名_002.pdf」… を書く。元PDFは変更しない。上書きしない。
+番号付与以降の画面は、この作業フォルダの中に 2_番号付・3_証拠説明書・4_提出用 を作る。
 """
 from __future__ import annotations
 
@@ -17,7 +18,6 @@ import pymupdf
 
 from ltl_prep.core import safepath
 
-OUTPUT_SUFFIX = "_分割"
 
 
 @dataclass(frozen=True)
@@ -68,7 +68,8 @@ def split_pdf(src: str, split_starts) -> SplitResult:
             raise ValueError("パスワードで保護されたPDFのため処理できません。")
         ranges = compute_ranges(doc.page_count, split_starts)
 
-        out_dir = safepath.make_unique_dir(src_p.parent, stem + OUTPUT_SUFFIX)
+        work_dir = safepath.make_unique_dir(src_p.parent, stem + safepath.WORKSPACE_SUFFIX)
+        out_dir = safepath.make_unique_dir(work_dir, safepath.STEP_SPLIT)
         files: list[str] = []
         for i, (start, end) in enumerate(ranges, 1):
             name = output_name(stem, i)

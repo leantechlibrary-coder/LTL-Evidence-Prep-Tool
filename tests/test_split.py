@@ -35,7 +35,7 @@ def test_split_outputs_and_source_intact(tmp_path):
     res = split.split_pdf(str(src), [2, 4])
     assert res.files == ["スキャン束_001.pdf", "スキャン束_002.pdf", "スキャン束_003.pdf"]
     assert res.ranges == [(0, 1), (2, 3), (4, 4)]
-    out = tmp_path / "スキャン束_分割"
+    out = tmp_path / "スキャン束_書証準備" / "1_分割"
     assert res.output_dir == str(out)
     assert _page_texts(out / "スキャン束_002.pdf") == ["page p3", "page p4"]
     assert src.read_bytes() == before
@@ -46,7 +46,8 @@ def test_split_twice_makes_new_folder(tmp_path):
     make_pdf(src, pages=2)
     r1 = split.split_pdf(str(src), [1])
     r2 = split.split_pdf(str(src), [1])
-    assert r1.output_dir != r2.output_dir and r2.output_dir.endswith("束_分割_2")
+    assert r1.output_dir != r2.output_dir
+    assert r2.output_dir == str(tmp_path / "束_書証準備_2" / "1_分割")
 
 
 def test_split_rejects_encrypted(tmp_path):
@@ -58,7 +59,7 @@ def test_split_rejects_encrypted(tmp_path):
     doc.close()
     with pytest.raises(ValueError, match="パスワード"):
         split.split_pdf(str(src), [1])
-    assert not (tmp_path / "enc_分割").exists()
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["enc.pdf"]
 
 
 def test_split_rejects_bad_split_point_before_creating_folder(tmp_path):
@@ -66,7 +67,7 @@ def test_split_rejects_bad_split_point_before_creating_folder(tmp_path):
     make_pdf(src, pages=2)
     with pytest.raises(ValueError, match="範囲外"):
         split.split_pdf(str(src), [5])
-    assert not (tmp_path / "束_分割").exists()
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["束.pdf"]
 
 
 def test_split_missing_file(tmp_path):

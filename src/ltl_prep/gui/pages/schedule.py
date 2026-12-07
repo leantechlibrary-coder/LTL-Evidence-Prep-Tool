@@ -357,7 +357,7 @@ class SchedulePage(Page):
         folder = self._loaded_folder
 
         def write():
-            out_dir = safepath.make_output_dir(folder, OUTPUT_SUFFIX)
+            out_dir = safepath.make_output_dir(folder, OUTPUT_SUFFIX, safepath.STEP_SCHEDULE)
             return schedule.write_schedule_xlsx(items, out_dir)
         self.start_job(Job(write), self._written)
 
