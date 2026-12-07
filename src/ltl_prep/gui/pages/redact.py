@@ -1,17 +1,19 @@
 """0. 墨消しの画面（PDF分割の前。任意）。
 
 左に縮小表示の一覧、右に選んだページを大きく出し、ドラッグで黒い範囲を描く。
+ページは既定で「幅に合わせる」で大きく出し、拡大・縮小できる（ボタン、Ctrl＋ホイール、Ctrl＋＋／－）。
+拡大したときは、その大きさに合わせて描き直すので、細かい文字も読める。
 描いた範囲はクリックで選んで消せる。「元に戻す」で1つずつ取り消せる。
 書き出すと、墨消ししたページは画像になる（core/redact.py）。元のPDFは変更しない。
 """
 
 from __future__ import annotations
 
-from PyQt6.QtCore import QPointF, QRectF, QSize, Qt, pyqtSignal
+from PyQt6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QIcon, QImage, QKeySequence, QPainter, QPen, QPixmap, QShortcut
 from PyQt6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QHBoxLayout, QLabel, QListView, QListWidget,
-    QListWidgetItem, QMessageBox, QPushButton, QSizePolicy, QWidget,
+    QAbstractItemView, QCheckBox, QFrame, QHBoxLayout, QLabel, QListView, QListWidget,
+    QListWidgetItem, QMessageBox, QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
 )
 
 from ...core import redact, split
@@ -21,7 +23,10 @@ from ..widgets import NoteBox, PathPicker, local_paths
 from ..worker import Job
 from .base import Page
 
-VIEW_WIDTH = 1400       # 大きく出すページを描く幅（画素）。表示はこれを縮めて使う
+VIEW_WIDTH = 1400       # 大きく出すページを最初に描く幅（画素）。拡大して足りなくなったら描き直す
+MARGIN = 8              # ページの周りの余白（画素）
+ZOOM_STEPS = (0.25, 0.33, 0.5, 0.67, 0.75, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0)
+FIT_WIDTH, FIT_PAGE, FIXED = "width", "page", "fixed"
 THUMB_WIDTH = 110
 MIN_DRAG_PX = 4         # これより小さいドラッグは範囲にしない（クリックとみなす）
 ROLE_PAGE = Qt.ItemDataRole.UserRole + 1
@@ -54,6 +59,7 @@ class RedactCanvas(QWidget):
         self.boxes: list[QRectF] = []   # ポイント
         self.selected = -1
         self.preview = False            # True なら仕上がり（真っ黒）で描く
+        self.scale = 0.0                # 1ポイントあたりの画素。0 ならウィジェットに収まる大きさ
         self._drag_from: QPointF | None = None
         self._drag_to: QPointF | None = None
 
@@ -80,10 +86,13 @@ class RedactCanvas(QWidget):
         pw, ph = self.page_size
         if pw <= 0 or ph <= 0:
             return QRectF()
-        area = QRectF(self.rect()).adjusted(8, 8, -8, -8)
-        s = min(area.width() / pw, area.height() / ph)
+        area = QRectF(self.rect()).adjusted(MARGIN, MARGIN, -MARGIN, -MARGIN)
+        s = self.scale or min(area.width() / pw, area.height() / ph)
+        if s <= 0:
+            return QRectF()
         w, h = pw * s, ph * s
-        return QRectF(area.left() + (area.width() - w) / 2, area.top() + (area.height() - h) / 2, w, h)
+        return QRectF(area.left() + max(0.0, (area.width() - w) / 2),
+                      area.top() + max(0.0, (area.height() - h) / 2), w, h)
 
     def to_page(self, p: QPointF) -> QPointF:
         t = self.target_rect()
@@ -169,6 +178,102 @@ class RedactCanvas(QWidget):
             p.drawRect(v)
 
 
+class RedactView(QScrollArea):
+    """RedactCanvas を入れて拡大・縮小するための枠。
+
+    倍率の決め方は3つ: 幅に合わせる（既定）／ページ全体／決めた倍率。
+    倍率は「画面の画素 ÷ ページのポイント」で持ち、100% は 1ポイント＝1画素（ほぼ実寸）。
+    Ctrl＋ホイールで、マウスの下の位置を動かさずに拡大・縮小する。
+    """
+
+    zoom_changed = pyqtSignal()
+
+    def __init__(self, canvas: RedactCanvas, parent=None):
+        super().__init__(parent)
+        self.canvas = canvas
+        self.mode = FIT_WIDTH
+        self.zoom = 1.0
+        self.setWidget(canvas)
+        self.setWidgetResizable(False)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setMinimumHeight(420)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+
+    # --- 倍率 ---
+    def fit_scale(self, mode: str) -> float:
+        pw, ph = self.canvas.page_size
+        if pw <= 0 or ph <= 0:
+            return 1.0
+        vw = self.viewport().width() - 2 * MARGIN
+        vh = self.viewport().height() - 2 * MARGIN
+        if mode == FIT_PAGE:
+            return max(0.05, min(vw / pw, vh / ph))
+        s = vw / pw
+        if ph * s > vh:   # 縦に長くなるとスクロールバーの分だけ幅が減る
+            s = (vw - self.verticalScrollBar().sizeHint().width()) / pw
+        return max(0.05, s)
+
+    def current_scale(self) -> float:
+        return self.zoom if self.mode == FIXED else self.fit_scale(self.mode)
+
+    def set_mode(self, mode: str) -> None:
+        self.mode = mode
+        self.relayout()
+
+    def set_zoom(self, zoom: float, anchor: QPointF | None = None) -> None:
+        zoom = min(max(zoom, ZOOM_STEPS[0]), ZOOM_STEPS[-1])
+        page_pt = None
+        if anchor is not None and not self.canvas.target_rect().isEmpty():
+            page_pt = self.canvas.to_page(anchor)
+            offset = anchor - QPointF(self.horizontalScrollBar().value(), self.verticalScrollBar().value())
+        self.mode, self.zoom = FIXED, zoom
+        self.relayout()
+        if page_pt is not None:   # マウスの下にあった位置を、同じ画面位置に戻す
+            t = self.canvas.target_rect()
+            x = t.left() + page_pt.x() * zoom - offset.x()
+            y = t.top() + page_pt.y() * zoom - offset.y()
+            self.horizontalScrollBar().setValue(int(x))
+            self.verticalScrollBar().setValue(int(y))
+
+    def step_zoom(self, direction: int, anchor: QPointF | None = None) -> None:
+        cur = self.current_scale()
+        if direction > 0:
+            nxt = next((z for z in ZOOM_STEPS if z > cur * 1.01), ZOOM_STEPS[-1])
+        else:
+            nxt = next((z for z in reversed(ZOOM_STEPS) if z < cur * 0.99), ZOOM_STEPS[0])
+        self.set_zoom(nxt, anchor)
+
+    def relayout(self) -> None:
+        pw, ph = self.canvas.page_size
+        vp = self.viewport().size()
+        if pw <= 0 or ph <= 0:
+            self.canvas.scale = 0.0
+            self.canvas.resize(vp)
+        else:
+            s = self.current_scale()
+            self.canvas.scale = s
+            self.canvas.resize(max(vp.width(), int(pw * s) + 2 * MARGIN),
+                               max(vp.height(), int(ph * s) + 2 * MARGIN))
+        self.canvas.update()
+        self.zoom_changed.emit()
+
+    def resizeEvent(self, e):  # noqa: N802
+        super().resizeEvent(e)
+        if self.mode != FIXED:
+            self.relayout()
+
+    def wheelEvent(self, e):  # noqa: N802
+        if e.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            dy = e.angleDelta().y()
+            if dy:
+                anchor = self.canvas.mapFrom(self, e.position().toPoint())
+                self.step_zoom(1 if dy > 0 else -1, QPointF(anchor))
+            e.accept()
+            return
+        super().wheelEvent(e)
+
+
 class RedactPage(Page):
     TITLE = "0. 墨消し（必要なときだけ）"
     LEAD = ("PDF分割の前に、見せたくない部分を黒く塗りつぶします。塗った部分の文字や画像は消え、"
@@ -228,15 +333,93 @@ class RedactPage(Page):
         self.canvas.box_drawn.connect(self.add_box)
         self.canvas.selection_changed.connect(self._update_buttons)
         self.preview_check.toggled.connect(self.canvas.set_preview)
-        area.addWidget(self.canvas, 1)
+        self.view = RedactView(self.canvas)
+        self.view.setAccessibleName("墨消しするページ（拡大・縮小できます）")
+        self.view.zoom_changed.connect(self._on_zoom_changed)
+        right = QVBoxLayout()
+        right.setSpacing(6)
+        right.addLayout(self._zoom_row())
+        right.addWidget(self.view, 1)
+        area.addLayout(right, 1)
         self.body.addLayout(area, 1)
+        self._render_timer = QTimer(self)
+        self._render_timer.setSingleShot(True)
+        self._render_timer.setInterval(150)   # 拡大を続けている間は描き直さない
+        self._render_timer.timeout.connect(self._ensure_resolution)
 
+        QShortcut(QKeySequence.StandardKey.ZoomIn, self, activated=lambda: self.view.step_zoom(1))
+        QShortcut(QKeySequence("Ctrl+="), self, activated=lambda: self.view.step_zoom(1))
+        QShortcut(QKeySequence.StandardKey.ZoomOut, self, activated=lambda: self.view.step_zoom(-1))
+        QShortcut(QKeySequence("Ctrl+0"), self, activated=lambda: self.view.set_mode(FIT_WIDTH))
         QShortcut(QKeySequence.StandardKey.Undo, self, activated=self.undo)
         QShortcut(QKeySequence(Qt.Key.Key_Delete), self.canvas, activated=self.remove_selected)
         QShortcut(QKeySequence(Qt.Key.Key_PageDown), self, activated=lambda: self.go_to(self._current + 1))
         QShortcut(QKeySequence(Qt.Key.Key_PageUp), self, activated=lambda: self.go_to(self._current - 1))
 
         self._update_buttons()
+
+    def _zoom_row(self) -> QHBoxLayout:
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        self.zoom_out_button = QPushButton("－")
+        self.zoom_out_button.setToolTip("縮小（Ctrl＋－、Ctrl＋ホイール）")
+        self.zoom_out_button.setAccessibleName("縮小")
+        self.zoom_out_button.clicked.connect(lambda: self.view.step_zoom(-1))
+        self.zoom_label = QLabel()
+        self.zoom_label.setMinimumWidth(48)
+        self.zoom_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.zoom_in_button = QPushButton("＋")
+        self.zoom_in_button.setToolTip("拡大（Ctrl＋＋、Ctrl＋ホイール）")
+        self.zoom_in_button.setAccessibleName("拡大")
+        self.zoom_in_button.clicked.connect(lambda: self.view.step_zoom(1))
+        self.fit_width_button = QPushButton("幅に合わせる")
+        self.fit_width_button.setToolTip("ページの幅を画面いっぱいに（Ctrl＋0）")
+        self.fit_width_button.clicked.connect(lambda: self.view.set_mode(FIT_WIDTH))
+        self.fit_page_button = QPushButton("ページ全体")
+        self.fit_page_button.clicked.connect(lambda: self.view.set_mode(FIT_PAGE))
+        for w in (self.zoom_out_button, self.zoom_label, self.zoom_in_button):
+            row.addWidget(w)
+        row.addSpacing(8)
+        row.addWidget(self.fit_width_button)
+        row.addWidget(self.fit_page_button)
+        row.addStretch(1)
+        return row
+
+    def _on_zoom_changed(self) -> None:
+        has = self.page_count() > 0
+        s = self.view.current_scale()
+        self.zoom_label.setText(f"{round(s * 100)}%" if has else "")
+        for w in (self.zoom_out_button, self.zoom_in_button, self.fit_width_button, self.fit_page_button):
+            w.setEnabled(has)
+        if has:
+            self.zoom_out_button.setEnabled(s > ZOOM_STEPS[0] * 1.01)
+            self.zoom_in_button.setEnabled(s < ZOOM_STEPS[-1] * 0.99)
+            self._render_timer.start()
+
+    def _needed_width(self) -> int:
+        """いまの倍率で、ぼやけずに描くのに要る画像の幅（画素）。"""
+        pw = self.canvas.page_size[0]
+        dpr = self.view.devicePixelRatioF() or 1.0
+        return min(redact.MAX_VIEW_WIDTH, max(VIEW_WIDTH, int(pw * self.view.current_scale() * dpr)))
+
+    def _ensure_resolution(self) -> None:
+        img = self.canvas.image
+        if self._current < 0 or img is None or img.isNull():
+            return
+        need = self._needed_width()
+        if img.width() < need * 0.9:
+            self._load_image(self._current, need)
+
+    def _load_image(self, page: int, width: int) -> bool:
+        try:
+            w, h, stride, data = redact.render_page(self.source.path(), page, width)
+            self.canvas.image = QImage(data, w, h, stride, QImage.Format.Format_RGB888).copy()
+        except Exception:  # noqa: BLE001 — 途中で読めなくなったPDF
+            self.canvas.image = None
+            self.show_error("ページの表示中にPDFを読めなくなりました。")
+            return False
+        self.canvas.update()
+        return True
 
     # --- 入力 ---
     def _on_source_changed(self, path: str) -> None:
@@ -273,6 +456,7 @@ class RedactPage(Page):
         self.thumbs.clear()
         self.thumbs.blockSignals(False)
         self.canvas.set_page(None, (0.0, 0.0), [])
+        self.view.relayout()
         self._update_buttons()
 
     def _on_thumb(self, i: int, img: QImage) -> None:
@@ -322,14 +506,11 @@ class RedactPage(Page):
             return
         if page != self._current:
             self._current = page
-            try:
-                w, h, stride, data = redact.render_page(self.source.path(), page, VIEW_WIDTH)
-                img = QImage(data, w, h, stride, QImage.Format.Format_RGB888).copy()
-            except Exception:  # noqa: BLE001 — 途中で読めなくなったPDF
-                img = None
-                self.show_error("ページの表示中にPDFを読めなくなりました。")
             self.canvas.selected = -1
-            self.canvas.set_page(img, self._sizes[page], self.boxes.get(page, []))
+            self.canvas.set_page(None, self._sizes[page], self.boxes.get(page, []))
+            self.view.relayout()      # 倍率はページをめくっても保つ（幅に合わせる等はページの大きさで決め直す）
+            self._load_image(page, self._needed_width())
+            self.view.verticalScrollBar().setValue(0)
         if self.thumbs.currentRow() != page:
             self.thumbs.setCurrentRow(page)
         self._update_buttons()
@@ -390,6 +571,7 @@ class RedactPage(Page):
         self.undo_button.setEnabled(bool(self._undo))
         self.remove_button.setEnabled(self.canvas.selected >= 0)
         self.summary.setText(describe_boxes(self.boxes) if has else "")
+        self._on_zoom_changed()
         self.refresh()
 
     # --- 実行 ---
