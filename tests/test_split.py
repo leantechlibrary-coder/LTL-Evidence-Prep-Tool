@@ -131,3 +131,27 @@ def test_iter_thumbnails_does_not_modify_source(tmp_path):
     before = src.read_bytes()
     list(iter_thumbnails(str(src), 80))
     assert src.read_bytes() == before
+
+
+def test_render_page_one_page(tmp_path):
+    src = tmp_path / "束.pdf"
+    make_pdf(src, pages=3)
+    count, w, h, stride, data = split.render_page(str(src), 2, 300)
+    assert count == 3 and w == 300 and h > w and len(data) == stride * h
+    # 上限より大きい幅は上限に丸める
+    assert split.render_page(str(src), 0, 99999)[1] == split.MAX_PREVIEW_WIDTH
+
+
+@pytest.mark.parametrize("index", [-1, 3, True, 1.0])
+def test_render_page_rejects_bad_index(tmp_path, index):
+    src = tmp_path / "束.pdf"
+    make_pdf(src, pages=3)
+    with pytest.raises(ValueError):
+        split.render_page(str(src), index, 300)
+
+
+def test_render_page_broken_file(tmp_path):
+    src = tmp_path / "壊れ.pdf"
+    src.write_bytes(b"not a pdf")
+    with pytest.raises(ValueError):
+        split.render_page(str(src), 0, 300)

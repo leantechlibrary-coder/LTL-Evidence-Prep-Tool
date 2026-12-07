@@ -88,6 +88,7 @@ def split_pdf(src: str, split_starts) -> SplitResult:
 # --- 画面用：ページの情報と縮小画像 --------------------------------------------
 
 MAX_THUMB_WIDTH = 600   # 縮小画像の幅の上限（画素）。画面側の指定がおかしくても大きくしすぎない
+MAX_PREVIEW_WIDTH = 1200   # 1ページだけ描くプレビューの上限（高解像度の画面で拡大して読むため）
 
 
 def _open_checked(src_p: Path):
@@ -117,6 +118,31 @@ def inspect_pdf(src: str) -> list[tuple[float, float]]:
         raise ValueError(f"PDFとして読み込めませんでした: {src_p.name}") from exc
     with doc:
         return [(p.rect.width, p.rect.height) for p in doc]
+
+
+def render_page(src: str, index: int, width: int) -> tuple[int, int, int, int, bytes]:
+    """1ページだけ縮小画像にする（証拠説明書の画面のプレビュー用）。
+
+    返す値: (全ページ数, 幅, 高さ, 1行のバイト数, RGBの画素バイト列)
+    index は0始まり。範囲外・読めないPDFは ValueError。
+    """
+    width = max(16, min(int(width), MAX_PREVIEW_WIDTH))
+    src_p = Path(src).resolve()
+    if not src_p.is_file():
+        raise ValueError(f"ファイルが見つかりません: {src_p}")
+    try:
+        doc = _open_checked(src_p)
+    except ValueError:
+        raise
+    except Exception as exc:  # PyMuPDF の読み込み失敗
+        raise ValueError(f"PDFとして読み込めませんでした: {src_p.name}") from exc
+    with doc:
+        if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index < doc.page_count:
+            raise ValueError(f"ページの範囲外です: {index!r}（全{doc.page_count}ページ）")
+        page = doc[index]
+        zoom = width / page.rect.width if page.rect.width > 0 else 1.0
+        pix = page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), alpha=False, colorspace=pymupdf.csRGB)
+        return doc.page_count, pix.width, pix.height, pix.stride, bytes(pix.samples)
 
 
 def iter_thumbnails(src: str, width: int, should_stop=lambda: False):
