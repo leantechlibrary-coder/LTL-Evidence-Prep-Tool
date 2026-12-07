@@ -273,3 +273,21 @@ Opuさんが最後まで通しで使ってみての相談から、次の2つを�
 - 縦書き・手書きなど ScanSnap の文字が崩れるページは、OCR（段階2）か AI推定で補う。
 - テストは358件通過（1件は Windows だけ）。
 
+## 2026-12-07（自動の候補：ローカルOCR）
+
+- 順番：Opuさんは「説明書が先にできていることは少ないのでは」と考え、OCR を先にすると決めた。番号付与の候補（PR 16）は下書きに戻してマージせずに置いておく。
+- 依存を足した理由（CLAUDE.md の決まりに従い先に記録）：
+  - onnxruntime 1.32.0（MIT）：OCR のモデルを動かすため。CPU だけで動き、Windows x64・Python 3.14 用のホイールがある（約17MB）。protobuf・flatbuffers・packaging を引き込む。
+  - numpy 2.5.5（BSD ほか）：OCR の前後の処理。onnxruntime も必要とする（約13MB）。
+  - OCR のモデル（PP-OCRv6 small。検出 9.9MB・認識 21MB）。合わせてインストール後で数十MB増える。
+  - RapidOCR のパッケージは使わない。requests（通信）・opencv（48MB）・Pillow・shapely など8つの依存を引き込むため。モデルだけ借り、前後の処理は自分で書いた。
+  - pymupdf-lite を選んだ理由（onnxruntime を入れない）とは食い違うが、lite はそのまま（本体のレイアウト解析は使わない）。
+- モデルの入手：Hugging Face・ModelScope はこの作業環境から届かなかった。PyPI の rapidocr 3.10.0 のホイールに同じモデル（PP-OCRv6 small、日本語対応、Apache-2.0、文字表は ONNX のメタデータ）が入っていたので、そこから取り出す。`tools/fetch_ocr_models.py` がホイールとモデルを SHA-256 で確かめる。ビルドと CI のテストの前に実行する。モデルはリポジトリに入れない（.gitignore）。
+- テレメトリ：onnxruntime の公式版は既定でオン（Windows でも Microsoft へ HTTPS で送ると同梱の Privacy.md にある）。選択肢（公式版＋起動時に止める／--no_telemetry で自前ビルド／OCR を見送る）から、Opuさんが「公式版で起動時に止める」に決めた。exe の入口と core/ocr.py で読み込み前に ORT_DISABLE_TELEMETRY=1、加えて disable_telemetry_events()。テストで順番を確かめる。第三者ライセンス一覧の onnxruntime の節に、止めて使っていることを書いた。
+- 試作の結果（Linux・CPU）：画像だけのページで「金銭消費貸借契約書」「甲第3号証」「令和6年4月1日」「縦書きの文字」を正しく読めた。上部3割を読むのに1ページ約0.5秒（初回はモデルの読み込みで約0.9秒）。数字の後に空白が入る癖があるので、日本語の文字に接する空白は除く。
+- 実装メモ：get_pixmap の clip は見た目（回転後）の座標で指定する（回転したページで確かめた）。検出の後処理は opencv がないので、行ごとの連続区間をつなぐ方法で外接矩形を出し、DB 法の unclip を矩形で近似した。
+- 分割の候補：テキスト層のないページ（白紙を除く）だけ上部3割を OCR。読み取りに自信のない行があるページは「高」にしない。画面には「上部をPCの中でOCRして判断しました」と出し、探している間はページ数の進み具合を出す。
+- 第三者ライセンス一覧：onnxruntime はライセンス文書を dist-info でなくパッケージのフォルダに置いているので、そこから拾う。flatbuffers は文書を同梱していないので Apache-2.0 の原文を tools/license_texts に置いた。モデルの節（MODEL_LICENSES.md・Apache-2.0）も足した。Linux では Windows 用のホイールを --target で入れて作った。Store に出す版はいつもどおり Windows のビルドで作り直す。
+- 同梱検査：onnxruntime・numpy・numpy.libs（OpenBLAS。numpy の LICENSE.txt に記載）・google（protobuf）・flatbuffers を許可、OCR のモデルを必須のファイルに足した。
+- テストは347件通過（1件は Windows だけ）。
+

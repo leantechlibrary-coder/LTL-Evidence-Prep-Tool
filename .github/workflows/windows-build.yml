@@ -42,6 +42,10 @@ jobs:
       - name: Install dependencies
         run: uv sync --frozen
 
+      # OCRのモデル（ハッシュで固定。tools/fetch_ocr_models.py）
+      - name: Fetch OCR models
+        run: uv run --frozen python tools/fetch_ocr_models.py
+
       # -rs: スキップされたテストがあれば理由を表示する
       - name: Run tests
         run: uv run --frozen pytest -q -rs

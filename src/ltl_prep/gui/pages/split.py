@@ -56,7 +56,10 @@ def describe_estimate(est: split_hints.SplitEstimate) -> str:
         detail = "・".join(f"{lv}{n}" for lv, n in counts.items() if n)
         text = f"区切りの候補が{len(est.candidates)}件あります（確信度 {detail}）。候補のページを押すと区切りになります。"
     n_img = len(est.image_only_pages)
-    if n_img:
+    n_ocr = len(est.ocr_pages)
+    if n_ocr:
+        text += f"\nテキスト層のない{n_ocr}ページは、上部をPCの中でOCRして判断しました。"
+    elif n_img:
         text += f"\n文字の読めないページ（画像だけ）が{n_img}ページあります。そこは白紙と用紙の変化だけで判断しています。"
     if est.truncated:
         text += "\n途中までしか調べていません。"
@@ -68,6 +71,7 @@ class HintLoader(QThread):
 
     done = pyqtSignal(object)    # split_hints.SplitEstimate
     failed = pyqtSignal(str)
+    progress = pyqtSignal(int, int)   # 調べたページ数, 全ページ数
 
     def __init__(self, path: str, parent=None):
         super().__init__(parent)
@@ -79,7 +83,8 @@ class HintLoader(QThread):
 
     def run(self) -> None:
         try:
-            est = split_hints.estimate_split_points(self.path, self._stop.is_set)
+            est = split_hints.estimate_split_points(self.path, self._stop.is_set,
+                                                    progress=self.progress.emit)
         except ValueError as exc:
             if not self._stop.is_set():
                 self.failed.emit(str(exc))
@@ -205,6 +210,7 @@ class SplitPage(Page):
         loader.done.connect(self._on_hints_done)
         loader.failed.connect(self._on_hints_failed)
         loader.finished.connect(self._update_hint_ui)
+        loader.progress.connect(self._on_hints_progress)
         self._hints = loader
         loader.start()
 
@@ -223,6 +229,10 @@ class SplitPage(Page):
         self._estimate = est
         self._show_candidates()
         self._update_hint_ui()
+
+    def _on_hints_progress(self, done: int, total: int) -> None:
+        if self.sender() is self._hints and total > 0:
+            self.hint_label.setText(f"区切りの候補を探しています…　{done}/{total}ページ（PCの中だけで調べます）")
 
     def _on_hints_failed(self, message: str) -> None:
         if self.sender() is not self._hints:

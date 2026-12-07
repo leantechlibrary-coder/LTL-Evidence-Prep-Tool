@@ -14,7 +14,9 @@
   テキスト層がないページ（画像だけのスキャン）
     - 前のページが白紙
     - 用紙の大きさ・向きが前のページと変わる
-  テキスト層のないページの文字は読まない（ローカルOCRは別の段階で足す）。
+  テキスト層のないページ（白紙を除く）は、OCR のモデルがあれば上部（3割）だけ OCR で読み、
+  テキスト層と同じ手がかりを探す（ページの下端は読まないので、下端のページ番号・「以上」は使えない）。
+  OCR で自信のない行（縦書き・かすれ等）は手がかりに使わず、そのページの候補は「高」にしない。
 
 確信度は手がかりの重みの合計から「高・中・低」に分ける。重みは経験的な値で、
 実際の束で当たり具合を見て調整する（docs/notes.md に記録する）。
@@ -92,6 +94,8 @@ class SplitEstimate:
     candidates: list[SplitCandidate]
     image_only_pages: list[int] = field(default_factory=list)   # テキスト層のないページ（0始まり）
     truncated: bool = False    # ページが多すぎて途中までしか調べていない
+    ocr_pages: list[int] = field(default_factory=list)   # OCR で上部を読んだページ
+    ocr_used: bool = False     # OCR を使える状態だったか
 
     def by_page(self) -> dict[int, SplitCandidate]:
         return {c.page: c for c in self.candidates}
@@ -111,6 +115,8 @@ class PageFeatures:
     mail_header: bool = False
     date_at_top: bool = False
     ends_with_ijo: bool = False
+    ocr: bool = False          # テキスト層がなく OCR で読んだ（上部だけ）
+    ocr_uncertain: bool = False   # OCR で自信のない行（縦書き・かすれ等）があった
 
 
 def _norm(s: str) -> str:
@@ -187,7 +193,23 @@ def _is_blank(page) -> bool:
     return dark / len(samples) < BLANK_DARK_RATIO
 
 
-def page_features(page) -> PageFeatures:
+def _ocr_lines(page) -> tuple[list[tuple[pymupdf.Rect, str, float]], bool]:
+    """テキスト層のないページの上部を OCR で読む。(行, 自信のない行があるか)。"""
+    from ltl_prep.core import ocr
+    out, uncertain = [], False
+    for ln in ocr.read_page(page, top_ratio=TOP_RATIO):
+        r = pymupdf.Rect(ln.rect)
+        if ln.low_confidence:
+            uncertain = True
+            continue   # 縦書き・かすれ等は手がかりに使わない（人かAIに回す）
+        size = (r.width if ln.vertical else r.height) * 0.8   # 箱の高さから文字の大きさを見積もる
+        out.append((r, ln.text, size))
+    out.sort(key=lambda x: (round(x[0].y0), x[0].x0))
+    return out, uncertain
+
+
+def page_features(page, use_ocr: bool = False) -> PageFeatures:
+    """1ページの手がかりを取る。use_ocr なら、テキスト層のないページは上部を OCR で読む。"""
     rect = page.rect
     f = PageFeatures(width=rect.width, height=rect.height)
     lines = _visual_lines(page)
@@ -195,8 +217,18 @@ def page_features(page) -> PageFeatures:
     f.has_text = chars >= MIN_TEXT_CHARS
     if not f.has_text:
         f.blank = chars == 0 and _is_blank(page)
+        if f.blank:
+            return f
+        if use_ocr:
+            lines, f.ocr_uncertain = _ocr_lines(page)
+            f.ocr = True
+            chars = sum(len(_compact(t)) for _, t, _ in lines)
         if chars == 0:
             return f
+    return _features_from_lines(f, rect, lines)
+
+
+def _features_from_lines(f: PageFeatures, rect, lines) -> PageFeatures:
     h = rect.height if rect.height > 0 else 1.0
     top_limit = rect.y0 + h * TOP_RATIO
     edge_top = rect.y0 + h * EDGE_RATIO
@@ -298,14 +330,22 @@ def score_pages(pages: list[PageFeatures]) -> list[SplitCandidate]:
             score -= 0.5
             reasons.append("ページ番号が前のページの続き")
         score = max(0.0, min(1.0, score))
+        if cur.ocr and reasons:
+            reasons.append("文字はOCRで読み取り")
+        if cur.ocr_uncertain and score > 0:
+            score = min(score, LEVEL_HIGH - 0.01)   # 読めない行があるので「高」にはしない
+            reasons.append("読み取りに自信のない行あり（縦書き・かすれ等）")
         if score >= LEVEL_LOW:
             out.append(SplitCandidate(page=i, score=round(score, 2), level=_level(score),
                                       reasons=tuple(reasons)))
     return out
 
 
-def estimate_split_points(src: str, should_stop=lambda: False, progress=None) -> SplitEstimate:
+def estimate_split_points(src: str, should_stop=lambda: False, progress=None,
+                          use_ocr: bool | None = None) -> SplitEstimate:
     """PDFを読んで区切り候補を返す。元のPDFは変更しない。
+
+    use_ocr: テキスト層のないページを OCR で読むか。None ならモデルがあるときだけ読む。
 
     パスワード付き・ページのない・読めないPDFは ValueError。
     should_stop() が True を返したら、そこまでの結果で返す。
@@ -323,13 +363,16 @@ def estimate_split_points(src: str, should_stop=lambda: False, progress=None) ->
         n = doc.page_count
         if n < 1:
             raise ValueError("ページがないPDFです。")
+        if use_ocr is None:
+            from ltl_prep.core import ocr
+            use_ocr = ocr.available()
         limit = min(n, MAX_PAGES)
         feats: list[PageFeatures] = []
         for i in range(limit):
             if should_stop():
                 break
             try:
-                feats.append(page_features(doc[i]))
+                feats.append(page_features(doc[i], use_ocr=use_ocr))
             except Exception:  # noqa: BLE001 — 読めないページは手がかりなしとして続ける
                 feats.append(PageFeatures())
             if progress is not None:
@@ -338,5 +381,7 @@ def estimate_split_points(src: str, should_stop=lambda: False, progress=None) ->
         page_count=n,
         candidates=score_pages(feats),
         image_only_pages=[i for i, f in enumerate(feats) if not f.has_text],
+        ocr_pages=[i for i, f in enumerate(feats) if f.ocr],
+        ocr_used=bool(use_ocr),
         truncated=len(feats) < n,
     )
