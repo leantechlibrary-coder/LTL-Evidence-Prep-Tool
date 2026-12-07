@@ -13,6 +13,7 @@ from ..credentials import KeyStore
 from .settings_store import AppSettings
 from .pages.about import AboutPage
 from .pages.base import Page
+from .pages.redact import RedactPage
 from .pages.rename import RenamePage
 from .pages.schedule import SchedulePage
 from .pages.settings import SettingsPage
@@ -22,14 +23,17 @@ from .worker import JobRunner
 
 APP_TITLE = "LTL 書証準備ツール"
 
-# ナビの並び。作業の順（分割 → 番号 → 説明書 → ファイル名）に並べ、設定は区切りの下に置く。
+# ナビの並び。作業の順（墨消し → 分割 → 番号 → 説明書 → ファイル名）に並べ、設定は区切りの下に置く。
+# 墨消しは必要なときだけ使う段階なので 0 番にする。
 STEP_PAGES: tuple[tuple[str, type[Page]], ...] = (
+    ("redact", RedactPage),
     ("split", SplitPage),
     ("stamp", StampPage),
     ("schedule", SchedulePage),
     ("rename", RenamePage),
 )
 NAV_LABELS = {
+    "redact": "0  墨消し",
     "split": "1  PDF分割",
     "stamp": "2  証拠番号付与",
     "schedule": "3  証拠説明書",
@@ -84,7 +88,7 @@ class MainWindow(QMainWindow):
 
         self.runner.busy_changed.connect(self._on_busy)
         self.nav.currentRowChanged.connect(self._on_nav)
-        self.nav.setCurrentRow(0)
+        self.show_page("split")   # 墨消しは必要なときだけなので、起動時は分割を出す
         self.statusBar().showMessage(f"バージョン {__version__}")
 
     # --- 構築 ---
@@ -127,10 +131,11 @@ class MainWindow(QMainWindow):
             page.refresh()
 
     def closeEvent(self, e):  # noqa: N802
-        if any(p.has_unsaved() for p in self.pages.values()):
+        unsaved = [p.unsaved_message() for p in self.pages.values() if p.has_unsaved()]
+        if unsaved:
             ans = QMessageBox.question(
                 self, APP_TITLE,
-                "証拠説明書の入力をまだ書き出していません。終了すると入力は消えます。終了しますか？")
+                "\n".join(unsaved) + "\n終了すると入力は消えます。終了しますか？")
             if ans != QMessageBox.StandardButton.Yes:
                 e.ignore()
                 return

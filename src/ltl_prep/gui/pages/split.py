@@ -105,6 +105,10 @@ class SplitPage(Page):
         else:
             e.ignore()
 
+    def accept_input(self, folder: str, schedule_file: str = "") -> None:
+        """墨消しの出力（PDFファイル）を受け取る。"""
+        self.source.set_path(folder)
+
     # --- 区切り ---
     def current_ranges(self) -> list[tuple[int, int]]:
         n = self.grid.page_count()

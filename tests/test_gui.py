@@ -106,7 +106,7 @@ def win(app, tmp_path_factory):
 
 
 def test_nav_switches_pages(win):
-    for key in ("split", "stamp", "schedule", "rename", "settings", "about"):
+    for key in ("redact", "split", "stamp", "schedule", "rename", "settings", "about"):
         win.show_page(key)
         assert win.current_key() == key
 
@@ -237,7 +237,7 @@ def test_startup_makes_no_network_connection(app, monkeypatch, tmp_path):
     settings.provider = "ollama"
     w = MainWindow(settings=settings, keys=keys)
     w.show()
-    for key in ("split", "stamp", "schedule", "rename", "settings", "about"):
+    for key in ("redact", "split", "stamp", "schedule", "rename", "settings", "about"):
         w.show_page(key)
         app.processEvents()
     w.close()
@@ -334,6 +334,128 @@ def test_split_page_keyboard_toggle(app, win, tmp_path):
     page.grid.setCurrentRow(1)
     QTest.keyClick(page.grid, Qt.Key.Key_Space)
     assert page.grid.marks == {1}
+
+
+def test_startup_shows_split(win):
+    """墨消しは任意の段階なので、起動時は分割の画面を出す。"""
+    assert win.current_key() == "split"
+    assert win._nav_keys[0] == "redact"
+
+
+# --- 墨消しの画面 ---------------------------------------------------------------
+
+def _secret_pdf(path):
+    import pymupdf
+    doc = pymupdf.open()
+    for i in range(3):
+        p = doc.new_page(width=595, height=842)
+        p.insert_text((72, 100), f"SECRET{i + 1}", fontsize=20)
+    doc.save(str(path))
+    doc.close()
+
+
+def test_describe_boxes():
+    from PyQt6.QtCore import QRectF
+    from ltl_prep.gui.pages.redact import describe_boxes
+    assert "まだ" in describe_boxes({})
+    r = QRectF(0, 0, 10, 10)
+    assert describe_boxes({0: [r, r], 2: [r], 1: []}) == "2ページに3か所（1・3ページ）"
+
+
+def test_redact_canvas_drag_draws_box_in_page_points(app, win, tmp_path):
+    from PyQt6.QtCore import QPoint, Qt
+    from PyQt6.QtTest import QTest
+    src = tmp_path / "s.pdf"
+    _secret_pdf(src)
+    page = win.pages["redact"]
+    win.show_page("redact")
+    win.resize(1100, 800)
+    win.show()
+    assert page.source.set_path(str(src))
+    app.processEvents()
+    c = page.canvas
+    t = c.target_rect()
+    assert not t.isEmpty()
+    a = QPoint(int(t.left() + t.width() * 0.1), int(t.top() + t.height() * 0.1))
+    b = QPoint(int(t.left() + t.width() * 0.5), int(t.top() + t.height() * 0.2))
+    QTest.mousePress(c, Qt.MouseButton.LeftButton, pos=a)
+    QTest.mouseMove(c, b)
+    QTest.mouseRelease(c, Qt.MouseButton.LeftButton, pos=b)
+    boxes = page.core_boxes()
+    assert len(boxes) == 1 and boxes[0].page == 0
+    assert abs(boxes[0].x0 - 59.5) < 3 and abs(boxes[0].y1 - 168.4) < 3   # 595×842 の 10%〜50%・10%〜20%
+    # クリック（ほぼ動かさない）は範囲にしない。範囲の上のクリックは選ぶ
+    QTest.mouseClick(c, Qt.MouseButton.LeftButton, pos=QPoint(int(t.left() + t.width() * 0.8), int(t.bottom() - 20)))
+    assert len(page.core_boxes()) == 1
+    QTest.mouseClick(c, Qt.MouseButton.LeftButton, pos=QPoint((a.x() + b.x()) // 2, (a.y() + b.y()) // 2))
+    assert c.selected == 0 and page.remove_button.isEnabled()
+    page.remove_selected()
+    assert page.core_boxes() == []
+    page.undo()
+    assert len(page.core_boxes()) == 1
+    page.stop_loading()
+
+
+def test_redact_page_end_to_end(app, win, tmp_path):
+    import pymupdf
+    from PyQt6.QtCore import QRectF
+    src = tmp_path / "束.pdf"
+    _secret_pdf(src)
+    before = src.read_bytes()
+    page = win.pages["redact"]
+    assert not page.run_button.isEnabled()
+    assert page.source.set_path(str(src))
+    assert page.page_count() == 3 and not page.run_button.isEnabled()   # 範囲がないうちは押せない
+
+    page.go_to(1)
+    page.add_box(QRectF(60, 70, 200, 50))            # 2ページ目の SECRET2 を覆う
+    assert page.thumbs.item(1).text().endswith("■1")
+    assert page.has_unsaved() and page.run_button.isEnabled()
+    page.add_box(QRectF(300, 300, 50, 50))
+    page.undo()
+    assert len(page.core_boxes()) == 1
+
+    page.run_button.click()
+    _wait_idle(app, win.runner)
+    assert page.error.isHidden(), page.error.text()
+    assert not page.has_unsaved()
+    out_dir = page.last_output()
+    from pathlib import Path
+    files = [p.name for p in Path(out_dir).iterdir()]
+    assert files == ["束_墨消し.pdf"]
+    assert src.read_bytes() == before
+    with pymupdf.open(str(Path(out_dir) / files[0])) as doc:
+        assert "SECRET1" in doc[0].get_text() and doc[1].get_text().strip() == ""
+
+    page.next_button.click()                         # 分割の画面へ、書き出したPDFを渡す
+    assert win.current_key() == "split"
+    assert win.pages["split"].source.path() == os.path.normpath(str(Path(out_dir) / files[0]))
+    page.stop_loading()
+    win.pages["split"].grid.stop_loading()
+
+
+def test_redact_unsaved_asks_before_close(app, win, tmp_path, _no_modal_dialogs):
+    from PyQt6.QtCore import QRectF
+    src = tmp_path / "u.pdf"
+    _secret_pdf(src)
+    page = win.pages["redact"]
+    page.source.set_path(str(src))
+    page.add_box(QRectF(10, 10, 50, 50))
+    win.close()
+    assert any("墨消し" in q for q in _no_modal_dialogs)
+
+
+def test_redact_drop_other_pdf_asks(app, win, tmp_path, _no_modal_dialogs):
+    from PyQt6.QtCore import QRectF
+    a, b = tmp_path / "a.pdf", tmp_path / "b.pdf"
+    _secret_pdf(a)
+    _secret_pdf(b)
+    page = win.pages["redact"]
+    page.source.set_path(str(a))
+    page.add_box(QRectF(10, 10, 50, 50))
+    assert page.set_source_guarded(str(b))
+    assert _no_modal_dialogs and page.core_boxes() == []   # 「はい」で開き直すと範囲は消える
+    page.stop_loading()
 
 
 # --- 証拠番号付与の画面 -------------------------------------------------------------

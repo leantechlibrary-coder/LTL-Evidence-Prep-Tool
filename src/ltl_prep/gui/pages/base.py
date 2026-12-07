@@ -139,6 +139,10 @@ class Page(QWidget):
         """書き出していない入力があるか（終了時の確認に使う）。"""
         return False
 
+    def unsaved_message(self) -> str:
+        """has_unsaved() のときに終了の確認で出す文。"""
+        return "書き出していない入力があります。"
+
     def shutdown(self) -> None:
         """アプリの終了時に呼ぶ。動いている描画などを止める。"""
 

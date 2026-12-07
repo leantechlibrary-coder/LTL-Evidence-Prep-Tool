@@ -265,6 +265,9 @@ class SchedulePage(Page):
     def has_unsaved(self) -> bool:
         return self._dirty
 
+    def unsaved_message(self) -> str:
+        return "証拠説明書の入力をまだ書き出していません。"
+
     # --- AIで読み取る ---
     def ai_target_rows(self) -> list[int]:
         """選んだ行。選んでいなければ標目が空の行すべて。"""
