@@ -58,6 +58,17 @@ PYTHON_C_LIBS = (
     ("zstd", "Zstandard", "BSD-3-Clause", "zip の読み書き（標準ライブラリの zipfile が読み込む）", "compression.zstd.zstd_version_info"),
 )
 
+# ライセンス文書を dist-info に入れていないパッケージ。パッケージのフォルダの中の文書を使う
+# （onnxruntime はフォルダ直下に LICENSE・ThirdPartyNotices.txt・Privacy.md を置いている）
+PACKAGE_LICENSE_FILES = {
+    "onnxruntime": ("onnxruntime/LICENSE", "onnxruntime/ThirdPartyNotices.txt", "onnxruntime/Privacy.md"),
+}
+# ライセンス文書を同梱していないパッケージ。原文は tools/license_texts/<名前>.txt に置く
+LICENSE_TEXT_FILES = {
+    "flatbuffers": "apache-2.0",
+}
+MODELS = PKG / "models"
+
 LICENSE_FILE = re.compile(r"^(LICEN[CS]E|COPYING|NOTICE)", re.IGNORECASE)
 RULE = "=" * 78
 
@@ -138,6 +149,13 @@ def read_dist(dist_info: Path) -> Dist:
         (p for p in dist_info.rglob("*") if p.is_file()
          and (LICENSE_FILE.match(p.name) or "licenses" in p.relative_to(dist_info).parts[:-1])),
         key=lambda p: p.relative_to(dist_info).as_posix())
+    name = normalize(msg["Name"])
+    site = dist_info.parent
+    for rel in PACKAGE_LICENSE_FILES.get(name, ()):
+        if (site / rel).is_file():
+            files.append(site / rel)
+    if name in LICENSE_TEXT_FILES and not files:
+        files.append(TEXTS / f"{LICENSE_TEXT_FILES[name]}.txt")
     # COPYING が「licenses/ の文書を見よ」だけのとき（PyMuPDF）でも、本文は licenses/ 側で拾える
     lic = LICENSE_OVERRIDE.get(normalize(msg["Name"]), lic)
     return Dist(msg["Name"], msg["Version"], lic or "（記載なし）", url, files)
@@ -204,6 +222,7 @@ def build(site: Path) -> str:
         head.append(f"  {d.name} {d.version}  ―  {d.license}")
     head += [
         "  LTL Evidence Sans（Noto Sans CJK JP のサブセット）  ―  SIL Open Font License 1.1",
+        "  PaddleOCR PP-OCRv6 small（検出・認識）の ONNX モデル  ―  Apache-2.0",
         "",
         "このファイルは tools/gen_thirdparty.py で作っています。手で編集しないでください。",
         "",
@@ -231,6 +250,9 @@ def build(site: Path) -> str:
         if key == "pyqt6-qt6":
             notes.append("Qt に含まれる第三者コンポーネントのライセンスは次の場所に一覧があります:")
             notes.append("https://doc.qt.io/qt-6/licenses-used-in-qt.html")
+        if key == "onnxruntime":
+            notes.append("このソフトはテレメトリを止めて使っています（ORT_DISABLE_TELEMETRY=1 と")
+            notes.append("disable_telemetry_events()）。Privacy.md は onnxruntime 同梱の原文です。")
         if key == "pymupdf-lite":
             notes.append("PyMuPDF は MuPDF を含みます。MuPDF に含まれる第三者コンポーネントの")
             notes.append("ライセンスは MuPDF のソース（thirdparty フォルダ）にあります:")
@@ -242,6 +264,15 @@ def build(site: Path) -> str:
         "LTL Evidence Sans（Noto Sans CJK JP のサブセット）",
         ["証拠番号の刻印に使うフォント。"],
         [(ofl.name, ofl.read_text(encoding="utf-8"))]))
+    model_files = [MODELS / n for n in ("SOURCE.txt", "MODEL_LICENSES.md", "LICENSE-Apache-2.0.txt")]
+    missing = [p.name for p in model_files if not p.is_file()]
+    if missing:
+        raise SystemExit("OCRのモデルのライセンス文書がありません（tools/fetch_ocr_models.py を先に実行）: "
+                         + ", ".join(missing))
+    parts.append(section(
+        "PaddleOCR PP-OCRv6 small（検出・認識）の ONNX モデル  (Apache-2.0)",
+        ["ローカルOCR（テキスト層のないページを読む）に使うモデル。", "https://github.com/PaddlePaddle/PaddleOCR"],
+        [(p.name, p.read_text(encoding="utf-8")) for p in model_files]))
     return "".join(parts)
 
 

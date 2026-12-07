@@ -14,20 +14,22 @@
 | `build.ps1` | ビルド手順の本体 |
 | `../tools/check_bundle.py` | exe 一式の中身の検査 |
 | `../tools/gen_thirdparty.py` | 第三者ライセンス一覧の生成 |
+| `../tools/fetch_ocr_models.py` | ローカルOCRのモデルの取得（ハッシュで固定） |
 
 ## build.ps1 がすること
 
 1. `uv sync --frozen --no-dev --group build`：ロックどおりに入れる（開発用は入れない）
-2. 第三者ライセンス一覧を、このビルド環境の Python・ライブラリで作り直す
-3. PyInstaller で exe 化
-4. `check_bundle.py` で中身を検査（止まったら理由が出る）
+2. `fetch_ocr_models.py` で OCR のモデル（PP-OCRv6 small）を PyPI の rapidocr のホイールから取り出す。ホイールとモデルは SHA-256 で固定し、違えば止める。モデルはリポジトリに入れない
+3. 第三者ライセンス一覧を、このビルド環境の Python・ライブラリで作り直す
+4. PyInstaller で exe 化
+5. `check_bundle.py` で中身を検査（止まったら理由が出る）
    - 入れない方針のモジュール（テスト用・開発用・tkinter・MCP・Qt の通信機能）がない
-   - フォントとライセンス文書が入っている
+   - フォント・ライセンス文書・OCRのモデルが入っている
    - C 拡張・DLL が、第三者ライセンス一覧で扱っているものだけ（一覧にない部品＝表示漏れなので止める）
-5. exe を起動して、10秒後も動いていることを確かめる
-6. MSIX のレイアウトを組み、マニフェストに版（`ltl_prep.__version__` + `.0`）を書き込む
-7. `makeappx` で `packaging/out/ltl-prep-<版>.msix` を作る
-8. `packaging/test-cert.pfx` があればローカル検証用に署名する（Store 提出は未署名でよい）
+6. exe を起動して、10秒後も動いていることを確かめる
+7. MSIX のレイアウトを組み、マニフェストに版（`ltl_prep.__version__` + `.0`）を書き込む
+8. `makeappx` で `packaging/out/ltl-prep-<版>.msix` を作る
+9. `packaging/test-cert.pfx` があればローカル検証用に署名する（Store 提出は未署名でよい）
 
 ## 手元の Windows でビルドする
 

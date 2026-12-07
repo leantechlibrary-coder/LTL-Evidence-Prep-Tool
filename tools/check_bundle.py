@@ -29,6 +29,9 @@ REQUIRED_FILES = (
     "_internal/ltl_prep/fonts/OFL.txt",
     "_internal/ltl_prep/licenses/LICENSE.txt",
     "_internal/ltl_prep/licenses/THIRDPARTY_LICENSES.txt",
+    "_internal/ltl_prep/models/PP-OCRv6_det_small.onnx",
+    "_internal/ltl_prep/models/PP-OCRv6_rec_small.onnx",
+    "_internal/ltl_prep/models/MODEL_LICENSES.md",
 )
 
 # Python の C 拡張・DLL と、それが含む第三者ライブラリ（gen_thirdparty.PYTHON_C_LIBS のキー）。
@@ -58,7 +61,9 @@ PYTHON_BINARIES = {
 
 # 一覧で扱っているパッケージ（これらのフォルダの中の DLL・pyd は各パッケージのライセンスで扱う）
 PACKAGE_DIRS = ("PyQt6", "pymupdf", "fontTools", "pywin32_ctypes", "win32ctypes", "ltl_prep",
-                "openpyxl", "keyring", "jaraco", "more_itertools", "et_xmlfile")
+                "openpyxl", "keyring", "jaraco", "more_itertools", "et_xmlfile",
+                # ローカルOCR。numpy.libs は numpy が同梱する OpenBLAS 等（numpy の LICENSE.txt に記載）
+                "onnxruntime", "numpy", "numpy.libs", "google", "flatbuffers")
 
 # このアプリは Qt の通信機能を使わない（通信は ai/ の urllib だけ）。PyQt6 の Python モジュール名
 FORBIDDEN_QT = ("QtNetwork.", "QtWebEngine", "QtQml.", "QtQuick.")
@@ -89,7 +94,7 @@ def classify(rel: str) -> str | None:
         return f"使わない Qt の通信・QML のモジュールが入っています: {rel}"
     if inner and inner[0] in PACKAGE_DIRS:
         return None
-    if inner and inner[0].endswith(".libs"):        # 一部のホイールが同梱する共有ライブラリ置き場
+    if inner and inner[0].endswith(".libs") and inner[0] not in PACKAGE_DIRS:        # 一部のホイールが同梱する共有ライブラリ置き場
         return f"一覧で扱っていない同梱ライブラリです: {rel}"
     for pat in PYTHON_BINARIES:
         if re.fullmatch(pat, name, flags=re.IGNORECASE):

@@ -11,6 +11,8 @@ dependencies = [
     "openpyxl==3.1.5",     # MIT。証拠説明書 xlsx の読み書き
     "fonttools==4.69.1",   # MIT。刻印フォントのサブセット埋め込み
     "keyring==25.7.0",     # MIT。Windows 資格情報マネージャーへの APIキー保存
+    "onnxruntime==1.32.0", # MIT。ローカルOCRのモデルを動かす（テレメトリは core/ocr.py で止める）
+    "numpy==2.5.5",        # BSD-3-Clause ほか。OCRの前後の処理（onnxruntime も必要とする）
 ]
 
 [dependency-groups]
@@ -33,7 +35,7 @@ build-backend = "setuptools.build_meta"
 where = ["src"]
 
 [tool.setuptools.package-data]
-ltl_prep = ["fonts/*", "licenses/*"]
+ltl_prep = ["fonts/*", "licenses/*", "models/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

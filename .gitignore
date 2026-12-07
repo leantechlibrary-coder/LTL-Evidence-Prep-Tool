@@ -11,3 +11,6 @@ packaging/stage/
 packaging/out/
 packaging/*.pfx
 *.msix
+
+# OCRのモデル（tools/fetch_ocr_models.py で取得。リポジトリには入れない）
+src/ltl_prep/models/
