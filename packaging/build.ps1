@@ -43,6 +43,10 @@ if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw "版の形式が想定外で�
 $MsixVersion = "$Version.0"   # MSIX は4桁。4桁目は常に 0（Store の決まり）
 Write-Host "版: $Version（MSIX: $MsixVersion）"
 
+# 1b) OCRのモデルを取ってくる（ハッシュで固定。置いてあって合っていれば何もしない）
+& uv run --frozen --no-dev --group build python tools/fetch_ocr_models.py
+Assert-ExitCode "OCRのモデルの取得"
+
 # 2) 第三者ライセンス一覧を、このビルド環境の Python・ライブラリで作り直す
 #    （Windows 版 Python の LICENSE.txt には同梱の OpenSSL 等の条件が追加されているため）
 & uv run --frozen --no-dev --group build python tools/gen_thirdparty.py
