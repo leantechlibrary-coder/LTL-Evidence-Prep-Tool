@@ -5,6 +5,10 @@
   - 「枝番にする」で直前のファイルと同じ番号の枝番に
   - 「↻ 右90°」で向きを直す（保存時に反映。元ファイルは変えない）
 番号の一覧は常に表示し、確認ダイアログは出さない（出力は毎回新しいフォルダ）。
+
+既存の証拠説明書があるときは「証拠説明書から並べる…」で、説明書の表とPDFの中身を
+PCの中だけで突き合わせ（core/order_hints.py）、並び順・枝番・種別・開始番号の候補を入れる。
+確信度が高くない行は黄色にして、人が確かめて直す。確定は「番号を付ける」を押したとき。
 """
 
 from __future__ import annotations
@@ -20,7 +24,7 @@ from PyQt6.QtWidgets import (
     QPushButton, QRadioButton, QSpinBox, QStyle, QStyledItemDelegate, QVBoxLayout,
 )
 
-from ...core import split, stamp
+from ...core import order_hints, rename_input, split, stamp
 from .. import theme
 from ..widgets import NoteBox, PathPicker, error_label, local_paths, sub_label
 from ..worker import Job
@@ -30,12 +34,49 @@ ROLE_PATH = Qt.ItemDataRole.UserRole + 1
 ROLE_BRANCH = Qt.ItemDataRole.UserRole + 2
 ROLE_ROTATE = Qt.ItemDataRole.UserRole + 3
 ROLE_LABEL = Qt.ItemDataRole.UserRole + 4    # 刻印する番号（表示用）
+ROLE_HINT = Qt.ItemDataRole.UserRole + 5     # 証拠説明書との突き合わせ（order_hints.OrderHint）
 
 COLORS = {"赤": (1, 0, 0), "黒": (0, 0, 0), "青": (0, 0, 1)}
 STYLES = {"001（例：甲001）": "num3", "第1号証（例：甲第1号証）": "gou"}
 NUMBER_COL_WIDTH = 150
 PREVIEW_WIDTH = 220
 MAX_ERRORS_SHOWN = 10
+MAX_WARNINGS_SHOWN = 4
+HINT_COL_WIDTH = 130
+CHECK_LEVELS = (order_hints.MID, order_hints.LOW, order_hints.NONE)   # 黄色にして確かめてもらう確信度
+
+
+def hint_tooltip(path: str, hint) -> str:
+    if hint is None:
+        return path
+    if hint.row is None:
+        head = "証拠説明書の行が見つかりません"
+    else:
+        head = f"証拠説明書：{hint.row.label}　{hint.row.title}（確信度：{hint.level}）"
+    lines = [path, head] + [f"・{r}" for r in hint.reasons if hint.row is not None]
+    return "\n".join(lines)
+
+
+def describe_order(est, plan) -> str:
+    levels = (order_hints.HIGH, order_hints.MID, order_hints.LOW)
+    counts = {lv: sum(1 for h in est.hints if h.level == lv) for lv in levels}
+    none = sum(1 for h in est.hints if h.row is None)
+    detail = "・".join(f"{lv}{n}" for lv, n in counts.items() if n)
+    text = f"証拠説明書と突き合わせて並べ替えました（確信度 {detail or 'なし'}"
+    text += f"・見つからない{none}）。" if none else "）。"
+    if any(h.level in CHECK_LEVELS for h in est.hints):
+        text += "黄色の行は確かめてください。"
+    if est.missing_rows:
+        labels = "、".join(r.label for r in est.missing_rows[:5])
+        more = f" ほか{len(est.missing_rows) - 5}件" if len(est.missing_rows) > 5 else ""
+        text += f"\n説明書にあってPDFが見つからない号証：{labels}{more}"
+    if est.skipped_cells:
+        text += f"\n読めなかった号証の欄が{est.skipped_cells}行あります（範囲の表記など）。"
+    for w in plan.warnings[:MAX_WARNINGS_SHOWN]:
+        text += "\n" + w
+    if len(plan.warnings) > MAX_WARNINGS_SHOWN:
+        text += f"\n…ほか{len(plan.warnings) - MAX_WARNINGS_SHOWN}件"
+    return text
 
 
 class _RowDelegate(QStyledItemDelegate):
@@ -48,7 +89,15 @@ class _RowDelegate(QStyledItemDelegate):
         p.save()
         r = option.rect
         selected = bool(option.state & QStyle.StateFlag.State_Selected)
-        p.fillRect(r, QColor(theme.SELECTED_ROW if selected else theme.PANEL))
+        hint = index.data(ROLE_HINT)
+        check = hint is not None and hint.level in CHECK_LEVELS
+        if selected:
+            bg = theme.SELECTED_ROW
+        elif check:
+            bg = theme.NOTE_BG   # 確かめてほしい行（文字でも「要確認」と出す）
+        else:
+            bg = theme.PANEL
+        p.fillRect(r, QColor(bg))
         p.setPen(QColor(theme.BORDER))
         p.drawLine(r.bottomLeft(), r.bottomRight())
 
@@ -65,11 +114,19 @@ class _RowDelegate(QStyledItemDelegate):
         p.setFont(f)
         rot = int(index.data(ROLE_ROTATE) or 0)
         rot_w = 70 if rot else 0
+        hint_w = HINT_COL_WIDTH if hint is not None else 0
         name_rect = QRect(r.left() + NUMBER_COL_WIDTH, r.top(),
-                          r.width() - NUMBER_COL_WIDTH - rot_w - 8, r.height())
+                          r.width() - NUMBER_COL_WIDTH - rot_w - hint_w - 8, r.height())
         name = Path(index.data(ROLE_PATH) or "").name
         p.drawText(name_rect, Qt.AlignmentFlag.AlignVCenter,
                    option.fontMetrics.elidedText(name, Qt.TextElideMode.ElideMiddle, name_rect.width()))
+        if hint is not None:
+            p.setPen(QColor(theme.TEXT if check else theme.SUBTEXT))
+            text = "要確認（説明書にない）" if hint.row is None else (
+                f"要確認（{hint.level}）" if check else "説明書と一致")
+            p.drawText(QRect(r.right() - rot_w - hint_w, r.top(), hint_w - 8, r.height()),
+                       Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight,
+                       option.fontMetrics.elidedText(text, Qt.TextElideMode.ElideRight, hint_w - 8))
         if rot:
             p.setPen(QColor(theme.NAV_SELECTED))
             p.drawText(QRect(r.right() - rot_w, r.top(), rot_w - 8, r.height()),
@@ -147,6 +204,32 @@ class EvidenceList(QListWidget):
         it.setToolTip(path)
         self.addItem(it)
 
+    def apply_order(self, entries: list[dict], hints: dict) -> None:
+        """entries（{"path", "branch"} の並び）のとおりに並べ直し、突き合わせの結果を付ける。
+
+        回転などの印は引き継ぐ。entries にないファイルは最後に残す（消さない）。
+        """
+        items = {}
+        while self.count():
+            it = self.takeItem(0)
+            items.setdefault(it.data(ROLE_PATH), []).append(it)
+        for e in entries:
+            bucket = items.get(e["path"])
+            if not bucket:
+                continue
+            it = bucket.pop(0)
+            it.setData(ROLE_BRANCH, bool(e.get("branch")))
+            self.addItem(it)
+        for bucket in items.values():
+            for it in bucket:
+                self.addItem(it)
+        for i in range(self.count()):
+            it = self.item(i)
+            hint = hints.get(it.data(ROLE_PATH))
+            it.setData(ROLE_HINT, hint)
+            it.setToolTip(hint_tooltip(it.data(ROLE_PATH), hint))
+        self.reordered.emit()
+
 
 class StampPage(Page):
     TITLE = "2. 証拠番号付与"
@@ -166,7 +249,18 @@ class StampPage(Page):
         self.add_button = QPushButton("ファイルを追加…")
         self.add_button.clicked.connect(self._add_files)
         top.addWidget(self.add_button)
+        self.order_button = QPushButton("証拠説明書から並べる…")
+        self.order_button.setToolTip(
+            "既存の証拠説明書（xlsx・csv・docx）の号証・標目・作成日・作成者と、\n"
+            "各PDFのファイル名・1ページ目の文字をPCの中だけで突き合わせて、並び順と番号の候補を入れます。\n"
+            "AIは使いません。確かめてから「番号を付ける」を押してください。")
+        self.order_button.clicked.connect(self._choose_schedule)
+        top.addWidget(self.order_button)
         self.body.addLayout(top)
+        self.order_label = sub_label()
+        self.order_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.order_label.hide()
+        self.body.addWidget(self.order_label)
 
         self.body.addWidget(NoteBox(
             "上から順に番号を振ります。ドラッグか「↑」「↓」で並べ替えてください。\n"
@@ -291,6 +385,7 @@ class StampPage(Page):
     def _on_folder_changed(self, folder: str) -> None:
         self.clear_messages()
         self.list.clear()
+        self.order_label.hide()
         if folder:
             try:
                 pdfs = stamp.list_pdfs(folder)
@@ -348,6 +443,39 @@ class StampPage(Page):
         else:
             e.ignore()
             self.show_error("フォルダは1つずつドロップしてください。")
+
+    # --- 証拠説明書からの候補 ---
+    def _choose_schedule(self) -> None:
+        start = self.folder.path() or str(Path.home())
+        exts = " ".join(f"*{e}" for e in rename_input.SUPPORTED_EXTS)
+        path, _ = QFileDialog.getOpenFileName(self, "証拠説明書を選ぶ", start, f"証拠説明書 ({exts})")
+        if path:
+            self.order_from_schedule(path)
+
+    def order_from_schedule(self, schedule_path: str) -> bool:
+        paths = [e["path"] for e in self.list.entries()]
+        if not paths:
+            self.show_error("先にPDFのフォルダを選んでください。")
+            return False
+        self.clear_messages()
+        job = Job(order_hints.estimate_order, schedule_path, paths, with_progress=True)
+        return self.start_job(job, self._order_done)
+
+    def _order_done(self, est) -> None:
+        plan = order_hints.plan_from_estimate(est)
+        hints = {h.path: h for h in est.hints}
+        if plan.prefix == "甲":
+            self.kind_kou.setChecked(True)
+        elif plan.prefix == "乙":
+            self.kind_otsu.setChecked(True)
+        else:
+            self.kind_other.setChecked(True)
+            self.other_prefix.setText(plan.prefix)
+        self.start_number.setValue(max(1, min(plan.start, stamp.MAX_MAIN_NUMBER)))
+        self.list.apply_order(plan.entries, hints)
+        self.order_label.setText(describe_order(est, plan))
+        self.order_label.show()
+        self.status_message.emit("証拠説明書と突き合わせました。")
 
     # --- 一覧の操作 ---
     def _selected_rows(self) -> list[int]:
@@ -416,6 +544,7 @@ class StampPage(Page):
         self.summary_error.setText(self._plan_error)
         self.summary_error.setVisible(bool(self._plan_error))
         has = bool(entries)
+        self.order_button.setEnabled(has)
         for b in (self.up_button, self.down_button, self.branch_button, self.unbranch_button,
                   self.rotate_button, self.remove_button):
             b.setEnabled(has)

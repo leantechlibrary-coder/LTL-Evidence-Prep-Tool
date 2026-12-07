@@ -254,8 +254,8 @@ _READERS = {".xlsx": _xlsx_grid, ".csv": _csv_grid, ".docx": _docx_grid}
 SUPPORTED_EXTS = tuple(_READERS)
 
 
-def read_records(path: str) -> list[tuple[str, str]]:
-    """証拠説明書ファイル（xlsx/csv/docx）から (号証, 標目) のリストを読む。
+def read_grid(path: str) -> Grid:
+    """証拠説明書ファイル（xlsx/csv/docx）を表（行×セルの文字列）として読む。
     未対応拡張子・ファイル不在は ValueError。中身は一切書き換えない。"""
     p = os.path.abspath(os.path.expanduser(str(path).strip()))
     if not os.path.isfile(p):
@@ -264,4 +264,10 @@ def read_records(path: str) -> list[tuple[str, str]]:
     fn = _READERS.get(ext)
     if fn is None:
         raise ValueError(f"未対応の形式です（{ext or '拡張子なし'}）。対応: {', '.join(SUPPORTED_EXTS)}")
-    return _grid_to_records(fn(p))
+    return fn(p)
+
+
+def read_records(path: str) -> list[tuple[str, str]]:
+    """証拠説明書ファイル（xlsx/csv/docx）から (号証, 標目) のリストを読む。
+    未対応拡張子・ファイル不在は ValueError。中身は一切書き換えない。"""
+    return _grid_to_records(read_grid(path))

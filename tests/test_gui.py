@@ -710,6 +710,57 @@ def test_stamp_page_reports_failed_file(app, win, tmp_path):
     assert not page.error.isHidden() and "束_003.pdf" in page.error.text()
 
 
+def test_stamp_page_orders_from_schedule(app, win, tmp_path):
+    import openpyxl
+    import pymupdf
+    from ltl_prep.gui.pages.stamp import ROLE_HINT, ROLE_PATH
+    folder = tmp_path / "1_分割"
+    folder.mkdir()
+    texts = {"束_001.pdf": ["領収書", "令和6年4月10日"], "束_002.pdf": ["請求書", "令和6年4月1日"],
+             "束_003.pdf": ["メモ書き"], "束_004.pdf": ["領収証", "令和6年5月1日"]}
+    for name, lines in texts.items():
+        doc = pymupdf.open()
+        p = doc.new_page()
+        for i, t in enumerate(lines):
+            p.insert_text((72, 80 + 24 * i), t, fontname="japan")
+        doc.save(str(folder / name))
+        doc.close()
+    sched = tmp_path / "証拠説明書.xlsx"
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["号証", "標目", "作成年月日"])
+    ws.append(["乙5", "請求書", "令和6年4月1日"])
+    ws.append(["乙6の1", "領収書", "令和6年4月10日"])
+    ws.append(["乙6の2", "領収証", "令和6年5月1日"])
+    wb.save(str(sched))
+
+    page = win.pages["stamp"]
+    page.folder.set_path(str(folder))
+    assert page.order_from_schedule(str(sched))
+    _wait_idle(app, win.runner)
+    assert page.error.isHidden(), page.error.text()
+    names = [Path(page.list.item(i).data(ROLE_PATH)).name for i in range(page.list.count())]
+    assert names == ["束_002.pdf", "束_001.pdf", "束_004.pdf", "束_003.pdf"]
+    assert page.kind_otsu.isChecked() and page.start_number.value() == 5
+    assert [lb for lb, _ in _labels(page)[:3]] == ["乙005", "乙006-1", "乙006-2"]
+    assert page.list.item(3).data(ROLE_HINT).row is None          # 説明書にないPDFは最後
+    assert "見つからない1" in page.order_label.text()
+    assert "黄色の行" in page.order_label.text()
+    assert not page.order_label.isHidden()
+    assert page.run_button.isEnabled()                              # 確定は人が押す
+
+
+def test_stamp_page_order_bad_schedule_shows_error(app, win, tmp_path):
+    folder = _stamp_folder(tmp_path)
+    bad = tmp_path / "x.csv"
+    bad.write_text("a,b\n1,2\n", encoding="utf-8")
+    page = win.pages["stamp"]
+    page.folder.set_path(str(folder))
+    page.order_from_schedule(str(bad))
+    _wait_idle(app, win.runner)
+    assert "見出し" in page.error.text()
+
+
 def test_stamp_preview_renders(app, tmp_path):
     from ltl_prep.gui.pages.stamp import PREVIEW_WIDTH, render_preview
     from conftest import make_pdf
