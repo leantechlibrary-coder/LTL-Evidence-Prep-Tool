@@ -129,6 +129,48 @@ def test_forward_hands_output_to_next_step(win, tmp_path):
     assert win.pages["schedule"].folder.path() == os.path.normpath(str(out))
 
 
+def test_next_button_stays_in_view(app, win, tmp_path):
+    """本文が長く窓が小さくても「進む」ボタンはスクロールせずに見える（下端に固定）。"""
+    from PyQt6.QtWidgets import QScrollArea
+    win.resize(760, 520)
+    win.show()
+    win.show_page("stamp")
+    page = win.pages["stamp"]
+    page.show_result("完了", tmp_path)
+    app.processEvents()
+    assert not any(isinstance(w, QScrollArea) for w in _ancestors(page.next_button, page))
+    assert page.next_button.isVisible()
+    top_left = page.next_button.mapTo(page, page.next_button.rect().topLeft())
+    assert 0 <= top_left.y() and top_left.y() + page.next_button.height() <= page.height()
+    win.hide()
+
+
+def test_result_turns_next_green_and_quiets_run(win, tmp_path):
+    """結果が出ている間は「進む」が緑、実行ボタンは通常の見た目。結果を消すと戻る。"""
+    page = win.pages["stamp"]
+    assert page.next_button.objectName() == "primary"
+    assert not page.run_button.property("quiet")
+    page.show_result("完了", tmp_path)
+    assert page.run_button.property("quiet")
+    page.clear_messages()
+    assert not page.run_button.property("quiet")
+    assert page.bottom_area.isHidden()
+
+
+def test_last_step_keeps_run_green(win, tmp_path):
+    """次の段階がない画面（ファイル名変換）では、実行ボタンを緑のままにする。"""
+    page = win.pages["rename"]
+    page.show_result("完了", tmp_path)
+    assert not page.run_button.property("quiet")
+
+
+def _ancestors(w, stop):
+    p = w.parentWidget()
+    while p is not None and p is not stop:
+        yield p
+        p = p.parentWidget()
+
+
 def test_rename_has_no_next(win, tmp_path):
     page = win.pages["rename"]
     page.show_result("完了", tmp_path)
