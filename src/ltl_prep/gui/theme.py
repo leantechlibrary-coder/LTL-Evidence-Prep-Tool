@@ -55,7 +55,8 @@ def stylesheet() -> str:
     """アプリ全体に適用する Qt スタイルシート。
 
     objectName / プロパティで役割を指定する:
-      QPushButton#primary   実行ボタン（緑）
+      QPushButton#primary   実行ボタン・結果欄の「進む」ボタン（緑）
+      QPushButton#primary[quiet="true"]  結果が出ている間の実行ボタン（通常の見た目）
       QLabel#pageTitle      画面の見出し
       QLabel[role="sub"]    補足文字
       QLabel[role="error"]  エラー文
@@ -167,6 +168,20 @@ QPushButton#primary:pressed {{
 QPushButton#primary:disabled {{
     background: {BG};
     border: 1px solid {BORDER};
+    color: {DISABLED_TEXT};
+}}
+/* 結果が出て「進む」ボタンが緑になっている間、実行ボタンは通常の見た目にする */
+QPushButton#primary[quiet="true"] {{
+    background: {PANEL};
+    color: {TEXT};
+    border: 1px solid {BORDER};
+    font-weight: normal;
+}}
+QPushButton#primary[quiet="true"]:hover {{
+    background: {SELECTED_ROW};
+}}
+QPushButton#primary[quiet="true"]:disabled {{
+    background: {BG};
     color: {DISABLED_TEXT};
 }}
 QTableWidget, QTableView, QListWidget {{
