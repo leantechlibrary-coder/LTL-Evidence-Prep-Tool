@@ -831,6 +831,34 @@ def test_schedule_ai_fills_and_reports(app, win, tmp_path, monkeypatch):
     assert page.cancel_button.isHidden()
 
 
+def test_schedule_local_fills_empty_cells_and_marks_unsure(app, win, tmp_path, monkeypatch):
+    from ltl_prep.core import schedule_local as sl
+    page = win.pages["schedule"]
+    page.accept_input(str(_numbered_folder(tmp_path)))
+    assert page.local_button.isEnabled()
+    page.set_cell(1, "author", "手で入れた作成者")
+
+    def fake_many(paths, progress=None, should_stop=lambda: False):
+        d0 = sl.Draft("領収書", "2024年3月15日", "株式会社山田商事", "支払の事実", sure={"title", "purpose"})
+        d1 = sl.Draft("請求書", "", "株式会社東西物産", "請求の事実", sure={"title", "author", "purpose"})
+        return [sl.DraftResult(paths[0], d0), sl.DraftResult(paths[1], d1),
+                sl.DraftResult(paths[2], None, "パスワードで保護されたPDFのため読み取れません。")]
+    monkeypatch.setattr(sl, "draft_many", fake_many)
+    assert page.start_local([0, 1, 2])
+    _wait_idle(app, win.runner)
+    assert [page.cell(0, k) for k in ("title", "date", "author", "purpose")] == \
+        ["領収書", "2024年3月15日", "株式会社山田商事", "支払の事実"]
+    assert page.guessed_keys(0) == {"date", "author"}          # 確かでない欄だけ黄色
+    assert page.cell(1, "author") == "手で入れた作成者"        # 入力済みの欄は上書きしない
+    assert page.cell(1, "date") == "" and page.guessed_keys(1) == set()
+    assert "パスワード" in page.cell(2, "remark")
+    assert "黄色の2欄" in win.statusBar().currentMessage()
+    # 人が直すと色が消える
+    page.set_cell(0, "author", "株式会社山田商事（本店）")
+    assert page.guessed_keys(0) == {"date"}
+    assert page.cancel_button.isHidden() and page.local_button.isEnabled()
+
+
 def test_close_asks_when_unsaved(app, win, tmp_path, _no_modal_dialogs):
     page = win.pages["schedule"]
     page.accept_input(str(_numbered_folder(tmp_path, ("甲001.pdf",))))
