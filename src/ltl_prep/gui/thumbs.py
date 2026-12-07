@@ -49,7 +49,10 @@ class ThumbnailLoader(QThread):
 
 
 class _PageDelegate(QStyledItemDelegate):
-    """1ページ分の枠を描く。区切り（新しいファイルの先頭）は青い太枠にする。"""
+    """1ページ分の枠を描く。区切り（新しいファイルの先頭）は青い太枠にする。
+
+    区切りの候補（まだ確定していないもの）は、注意書きの黄色の点線枠と「候補（高）」の文字で示す。
+    """
 
     def __init__(self, grid: "PageGrid"):
         super().__init__(grid)
@@ -63,11 +66,17 @@ class _PageDelegate(QStyledItemDelegate):
         page = index.data(ROLE_PAGE)
         is_start = grid.is_file_start(page)
         marked = page in grid.marks
+        cand = grid.candidates.get(page)
         r = option.rect.adjusted(4, 4, -4, -4)
 
         p.save()
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        bg = QColor(theme.SELECTED_ROW) if marked else QColor(theme.PANEL)
+        if marked:
+            bg = QColor(theme.SELECTED_ROW)
+        elif cand is not None:
+            bg = QColor(theme.NOTE_BG)   # 候補は注意書きと同じ薄い黄色（文字でも「候補」と出す）
+        else:
+            bg = QColor(theme.PANEL)
         p.fillRect(r, bg)
 
         # 画像
@@ -101,10 +110,21 @@ class _PageDelegate(QStyledItemDelegate):
             p.setPen(QColor(theme.TEXT if marked else theme.SUBTEXT))
             bottom = QRect(cap.left(), cap.top() + CAPTION_HEIGHT // 2, cap.width(), CAPTION_HEIGHT // 2)
             p.drawText(bottom, Qt.AlignmentFlag.AlignCenter, f"ファイル{grid.file_number(page)}の先頭")
+        elif cand is not None:
+            f.setBold(False)
+            p.setFont(f)
+            p.setPen(QColor(theme.TEXT))
+            bottom = QRect(cap.left(), cap.top() + CAPTION_HEIGHT // 2, cap.width(), CAPTION_HEIGHT // 2)
+            p.drawText(bottom, Qt.AlignmentFlag.AlignCenter, f"候補（{cand.level}）")
 
         # 枠
         if marked:
             p.setPen(QPen(QColor(theme.NAV_SELECTED), 4))
+            p.drawRect(r.adjusted(2, 2, -2, -2))
+        elif cand is not None:
+            # 確信度が高いほど太く（高 4px・中 3px・低 2px）。色は注意書きの枠の色だけを使う
+            width = {"高": 4, "中": 3}.get(cand.level, 2)
+            p.setPen(QPen(QColor(theme.NOTE_BORDER), width, Qt.PenStyle.DashLine))
             p.drawRect(r.adjusted(2, 2, -2, -2))
         else:
             p.setPen(QPen(QColor(theme.BORDER), 1))
@@ -135,6 +155,7 @@ class PageGrid(QListWidget):
         self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.setItemDelegate(_PageDelegate(self))
         self.marks: set[int] = set()
+        self.candidates: dict = {}   # ページ（0始まり）→ core.split_hints.SplitCandidate
         self._thumb_width = 160
         self._loader: ThumbnailLoader | None = None
         self.itemClicked.connect(lambda it: self.toggle(it.data(ROLE_PAGE)))
@@ -155,6 +176,7 @@ class PageGrid(QListWidget):
         self.stop_loading()
         self.clear()
         self.marks.clear()
+        self.candidates = {}
         for i, (w, h) in enumerate(sizes):
             it = QListWidgetItem()
             it.setData(ROLE_PAGE, i)
@@ -189,7 +211,30 @@ class PageGrid(QListWidget):
         self.stop_loading()
         self.clear()
         self.marks.clear()
+        self.candidates = {}
         self.marks_changed.emit()
+
+    # --- 候補 ---
+    def set_candidates(self, candidates) -> None:
+        """区切りの候補を表示する。候補は区切りにしない（人が押して確定する）。"""
+        self.candidates = {c.page: c for c in candidates if 0 < c.page < self.count()}
+        for i in range(self.count()):
+            it = self.item(i)
+            c = self.candidates.get(i)
+            tip = f"{i + 1}ページ目"
+            if c is not None:
+                tip += f"\n区切りの候補（確信度：{c.level}）\n" + "\n".join(f"・{r}" for r in c.reasons)
+            it.setToolTip(tip)
+        self.viewport().update()
+
+    def accept_candidates(self, levels=("高",)) -> int:
+        """指定した確信度の候補を区切りにする。増えた区切りの数を返す。"""
+        add = {p for p, c in self.candidates.items() if c.level in levels} - self.marks
+        if add:
+            self.marks |= add
+            self.viewport().update()
+            self.marks_changed.emit()
+        return len(add)
 
     # --- 区切り ---
     def page_count(self) -> int:
