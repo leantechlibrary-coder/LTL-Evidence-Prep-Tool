@@ -84,6 +84,10 @@ def extract(wheel: bytes) -> None:
 
 
 def main() -> int:
+    # Windows の既定のコンソール（cp1252 など）でも日本語の表示で落ちないようにする
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--wheel", type=Path, help="手元にある rapidocr のホイール")
     args = ap.parse_args()
