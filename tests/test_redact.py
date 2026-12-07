@@ -55,7 +55,8 @@ def test_redacts_text_and_rasterizes_only_that_page(tmp_path):
     before = src.read_bytes()
     res = redact.redact_pdf(str(src), [_box(0, _word_rect(src, 0, "HIDDEN"))])
 
-    assert Path(res.output_dir).name == "束_墨消し"
+    assert Path(res.output_dir).name == "0_墨消し"
+    assert Path(res.output_dir).parent.name == "束_書証準備"
     assert Path(res.output_file).name == "束_墨消し.pdf"
     assert res.pages == [0] and res.box_count == 1
     assert src.read_bytes() == before                    # 元ファイルは変わらない
@@ -123,7 +124,7 @@ def test_no_overwrite_makes_new_folder(tmp_path):
     _doc_with(src)
     a = redact.redact_pdf(str(src), [Box(0, 10, 10, 50, 50)])
     b = redact.redact_pdf(str(src), [Box(0, 10, 10, 50, 50)])
-    assert a.output_dir != b.output_dir and Path(b.output_dir).name == "b_墨消し_2"
+    assert a.output_dir != b.output_dir and Path(b.output_dir).parent.name == "b_書証準備_2"
 
 
 @pytest.mark.parametrize("boxes,msg", [
@@ -139,7 +140,7 @@ def test_bad_boxes_rejected(tmp_path, boxes, msg):
     _doc_with(src)
     with pytest.raises(ValueError, match=msg):
         redact.redact_pdf(str(src), boxes)
-    assert not (tmp_path / "c_墨消し").exists()          # 出力フォルダも作らない
+    assert not (tmp_path / "c_書証準備").exists()          # 出力フォルダも作らない
 
 
 def test_box_partly_outside_is_clipped(tmp_path):
@@ -168,7 +169,7 @@ def test_check_failure_writes_nothing(tmp_path, monkeypatch):
     monkeypatch.setattr(redact, "build_redacted", leaky)
     with pytest.raises(redact.RedactionCheckError):
         redact.redact_pdf(str(src), [_box(0, _word_rect(src, 0, "HIDDEN"))])
-    assert not (tmp_path / "e_墨消し").exists()
+    assert not (tmp_path / "e_書証準備").exists()
 
 
 def test_render_page_size(tmp_path):
@@ -178,3 +179,14 @@ def test_render_page_size(tmp_path):
     assert w == 400 and h == round(400 * 595 / 842) and len(data) == stride * h
     with pytest.raises(ValueError):
         redact.render_page(str(src), 9, 400)
+
+
+def test_split_after_redact_uses_same_workspace(tmp_path):
+    """墨消しの出力を分けると、同じ作業フォルダの 1_分割 に入る（フォルダが増えない）。"""
+    from ltl_prep.core import split
+    src = tmp_path / "束.pdf"
+    _doc_with(src)
+    res = redact.redact_pdf(str(src), [Box(0, 10, 10, 50, 50)])
+    out = split.split_pdf(res.output_file, [1])
+    assert Path(out.output_dir) == Path(res.output_dir).parent / "1_分割"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["束.pdf", "束_書証準備"]

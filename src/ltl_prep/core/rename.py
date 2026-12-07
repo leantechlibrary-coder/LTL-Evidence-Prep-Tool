@@ -2,7 +2,8 @@
 ファイル名変換：証拠説明書の（号証, 標目）とフォルダ内のPDFを突き合わせ、提出用の一式を作る。
 （移植元: LTL-Evidence-Filename-Tool core.py。pypdf を PyMuPDF に置き換え、出力は safepath 経由）
 
-元フォルダは一切変更しない。出力は「元フォルダ名_提出用」という新しいフォルダへ書く。
+元フォルダは一切変更しない。出力は「元フォルダ名_提出用」という新しいフォルダへ書く
+（作業フォルダの段階フォルダから来たときは、同じ作業フォルダの「4_提出用」）。
 提出用フォルダにはPDFだけを置く（mints への誤アップロード防止のため、記録ファイルは置かない）。
 """
 from __future__ import annotations
@@ -225,7 +226,7 @@ def execute(plans: list[Plan], src_folder: str) -> tuple[list[tuple[Plan, bool, 
     1件の失敗では止めず、各プランの結果を返す。
     戻り値: (各プランの結果, 出力フォルダの絶対パス)
     """
-    out_dir = safepath.make_output_dir(src_folder, OUTPUT_SUFFIX)
+    out_dir = safepath.make_output_dir(src_folder, OUTPUT_SUFFIX, safepath.STEP_RENAME)
     results: list[tuple[Plan, bool, str]] = []
 
     for p in plans:

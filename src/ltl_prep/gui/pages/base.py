@@ -2,6 +2,11 @@
 
 見出し・説明 → 本文（各画面が中身を入れる）→ 結果欄 → 実行ボタン、の並びにそろえる。
 処理が終わったら結果欄に出力先を出し、次の段階へその出力を渡せるようにする。
+
+結果欄・エラー・実行ボタンはスクロールする本文の外（画面の下端）に固定する。
+本文が長くても「次の段階へ進む」ボタンが隠れないようにするため。
+結果が出ている間は「進む」ボタンを緑にし、実行ボタンは通常の見た目に下げる
+（緑のボタンを常に1つにして、次に押すものを迷わせない）。
 """
 
 from __future__ import annotations
@@ -80,7 +85,12 @@ class Page(QWidget):
             lay.addLayout(self.body)
             lay.addStretch(1)
 
-        # 結果欄（処理が終わるまで隠す）
+        # 結果欄とエラー（スクロールの外、画面の下端に固定。処理が終わるまで隠す）
+        self.bottom_area = QWidget()
+        self.bottom_area.setObjectName("pageArea")
+        bottom = QVBoxLayout(self.bottom_area)
+        bottom.setContentsMargins(28, 8, 28, 10)
+        bottom.setSpacing(6)
         self.result_panel = QFrame()
         self.result_panel.setObjectName("panel")
         rp = QHBoxLayout(self.result_panel)
@@ -90,18 +100,20 @@ class Page(QWidget):
         self.result_label.setTextFormat(Qt.TextFormat.PlainText)
         self.open_button = QPushButton("出力フォルダを開く")
         self.open_button.clicked.connect(self._open_output)
-        self.next_button = QPushButton(self.NEXT_LABEL)
+        self.next_button = primary_button(f"{self.NEXT_LABEL}  →" if self.NEXT_LABEL else "")
         self.next_button.clicked.connect(self._forward)
         self.next_button.setVisible(bool(self.NEXT_LABEL))
         rp.addWidget(self.result_label, 1)
         rp.addWidget(self.open_button)
         rp.addWidget(self.next_button)
         self.result_panel.hide()
-        lay.addWidget(self.result_panel)
+        bottom.addWidget(self.result_panel)
 
         self.error = error_label()
         self.error.hide()
-        lay.addWidget(self.error)
+        bottom.addWidget(self.error)
+        self.bottom_area.hide()   # 結果もエラーもないときは場所を取らない
+        outer.addWidget(self.bottom_area)
 
         # 下部の操作列
         footer = QFrame()
@@ -186,10 +198,13 @@ class Page(QWidget):
     def clear_messages(self) -> None:
         self.error.hide()
         self.result_panel.hide()
+        self.bottom_area.hide()
+        self._set_run_quiet(False)
 
     def show_error(self, message: str) -> None:
         self.error.setText(message)
         self.error.show()
+        self.bottom_area.show()
 
     def show_result(self, message: str, output_dir: str | Path | None = None,
                     forward_folder: str | Path | None = None, forward_extra: str | Path | None = None) -> None:
@@ -201,7 +216,21 @@ class Page(QWidget):
         self.open_button.setVisible(bool(self._last_output))
         self.next_button.setVisible(bool(self.NEXT_LABEL and self._last_output))
         self.result_panel.show()
+        self.bottom_area.show()
+        has_next = self.next_button.isVisibleTo(self.result_panel)
+        self._set_run_quiet(has_next)
+        if has_next:
+            self.next_button.setFocus()
         self.status_message.emit(message)
+
+    def _set_run_quiet(self, quiet: bool) -> None:
+        """実行ボタンを通常の見た目に下げる（quiet=True）か、緑に戻す。押せるかどうかは変えない。"""
+        if bool(self.run_button.property("quiet")) == quiet:
+            return
+        self.run_button.setProperty("quiet", quiet)
+        st = self.run_button.style()
+        st.unpolish(self.run_button)
+        st.polish(self.run_button)
 
     def last_output(self) -> str:
         return self._last_output

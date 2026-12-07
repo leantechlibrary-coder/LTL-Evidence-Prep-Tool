@@ -65,7 +65,7 @@ def plan_label(p: rename.Plan) -> str:
 class RenamePage(Page):
     TITLE = "4. ファイル名変換"
     LEAD = ("完成した証拠説明書をもとに、提出用のファイル名にそろえたPDF一式を作ります。"
-            "元のフォルダは変更せず、「_提出用」フォルダに書き出します。")
+            "元のフォルダは変更せず、新しい「提出用」フォルダに書き出します。")
     RUN_LABEL = "提出用に書き出す"
     BODY_EXPANDS = True
 

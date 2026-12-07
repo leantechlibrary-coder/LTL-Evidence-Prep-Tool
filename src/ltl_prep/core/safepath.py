@@ -76,15 +76,39 @@ def validate_filename(name: str) -> None:
         raise UnsafePathError(f"ファイル名が長すぎます（{_utf16_len(name)}文字）: {name[:40]}…")
 
 
-def make_output_dir(src_folder: str | os.PathLike, suffix: str) -> Path:
-    """src_folder の隣に「フォルダ名＋suffix」の新しいフォルダを作って返す。
+# 作業フォルダ：PDF分割から続けて進めたときの出力を1か所にまとめる。
+#   束.pdf → 束_書証準備/（0_墨消し/ →）1_分割/ → 2_番号付/ → 3_証拠説明書/ → 4_提出用/
+# 何も消さず、段階ごとのフォルダはそのまま残す（やり直しがきく）。並ぶフォルダが1つになり、
+# 名前を継ぎ足さないのでパスも長くならない。
+WORKSPACE_SUFFIX = "_書証準備"
+STEP_REDACT = "0_墨消し"
+STEP_SPLIT = "1_分割"
+STEP_STAMP = "2_番号付"
+STEP_SCHEDULE = "3_証拠説明書"
+STEP_RENAME = "4_提出用"
+_STEP_RE = re.compile(r"^[0-4]_")
 
+
+def is_step_folder(folder: str | os.PathLike) -> bool:
+    """作業フォルダ（…_書証準備）の直下にある段階フォルダ（0_… 〜 4_…）か。"""
+    p = Path(folder)
+    return bool(_STEP_RE.match(p.name)) and p.parent.name.endswith(WORKSPACE_SUFFIX)
+
+
+def make_output_dir(src_folder: str | os.PathLike, suffix: str, step: str | None = None) -> Path:
+    """出力用の新しいフォルダを作って返す。
+
+    src_folder が作業フォルダの中の段階フォルダで step が指定されていれば、同じ作業フォルダの
+    中に step という名前で作る。それ以外は src_folder の隣に「フォルダ名＋suffix」で作る
+    （各画面を単独で使ったとき）。
     既にあれば _2, _3 … と番号を付ける。既存フォルダは使わない（mkdir を exist_ok=False で
     呼ぶので、確認と作成の間に別のものが作られても上書きしない）。
     """
     src = Path(src_folder).resolve()
     if not src.is_dir():
         raise UnsafePathError(f"フォルダが見つかりません: {src}")
+    if step and is_step_folder(src):
+        return make_unique_dir(src.parent, step)
     return make_unique_dir(src.parent, src.name + suffix)
 
 

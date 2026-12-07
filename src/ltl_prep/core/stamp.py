@@ -4,6 +4,7 @@
 
 本モジュールは PyMuPDF のみに依存し、ネットワークにも AI にも出ない。原本は読むだけで、
 書き込みは「元フォルダ名_番号付」という新しいフォルダの新ファイルに限る（上書きしない）。
+分割の出力（作業フォルダの 1_分割）から来たときは、同じ作業フォルダの「2_番号付」に書く。
 
 公開関数:
   stamp_evidence_number(page, text, font_size, font_color, ...) … 表示上の右上へ正立刻印
@@ -422,7 +423,7 @@ def execute_stamps(plan: List[dict], folder: str, font_size: int = 16,
     1件の失敗では止めない。戻り値: {"output_dir", "files", "failed"}。
     progress(済み件数, 全件数) を渡すと1件ごとに呼ぶ。
     """
-    out_dir = safepath.make_output_dir(folder, OUTPUT_SUFFIX)
+    out_dir = safepath.make_output_dir(folder, OUTPUT_SUFFIX, safepath.STEP_STAMP)
     files: List[str] = []
     failed: List[dict] = []
     total = len(plan)

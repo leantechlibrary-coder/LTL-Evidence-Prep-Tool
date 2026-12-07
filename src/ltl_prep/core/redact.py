@@ -11,8 +11,8 @@
 座標: 画面に表示した向き（回転を反映した向き）のページ上の位置を、ポイント（1/72インチ）で持つ。
   左上が (0, 0)。page.rect と同じ座標で、get_pixmap の画像の画素位置をズーム率で割ったものに当たる。
 
-出力: 元PDFと同じフォルダに「元ファイル名_墨消し」という新しいフォルダを作り、
-「元ファイル名_墨消し.pdf」を書く。元PDFは変更しない。上書きしない。
+出力: 元PDFと同じフォルダに作業フォルダ「元ファイル名_書証準備」を作り、その中の「0_墨消し」に
+「元ファイル名_墨消し.pdf」を書く。続けてPDF分割をすると、同じ作業フォルダの「1_分割」に書く。元PDFは変更しない。上書きしない。
 しおり・メタデータ（作成者など）・添付ファイルは引き継がない（名前などが入っていることがあるため）。
 """
 from __future__ import annotations
@@ -187,7 +187,8 @@ def redact_pdf(src: str, boxes) -> RedactResult:
         data = build_redacted(doc, by_page)   # doc はメモリ上で書き換わるだけ。元ファイルは保存しない
     verify_redacted(data, by_page, page_count)
 
-    out_dir = safepath.make_unique_dir(src_p.parent, stem + OUTPUT_SUFFIX)
+    work_dir = safepath.make_unique_dir(src_p.parent, stem + safepath.WORKSPACE_SUFFIX)
+    out_dir = safepath.make_unique_dir(work_dir, safepath.STEP_REDACT)
     dest = safepath.safe_output_path(out_dir, output_name(stem))
     with safepath.open_new(dest) as f:
         f.write(data)
