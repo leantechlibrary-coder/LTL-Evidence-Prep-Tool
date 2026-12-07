@@ -10,7 +10,7 @@ name: windows-build
 
 on:
   push:
-    branches: [main]
+    branches: [main, "feature/**"]   # feature/ は main に入れる前の新機能用の枝
     tags: ["v*"]
   pull_request:
   workflow_dispatch:

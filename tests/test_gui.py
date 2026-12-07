@@ -378,6 +378,81 @@ def test_split_page_keyboard_toggle(app, win, tmp_path):
     assert page.grid.marks == {1}
 
 
+def _wait_hints(app, page, timeout=5.0):
+    import time
+    end = time.monotonic() + timeout
+    while page.hints_running() and time.monotonic() < end:
+        app.processEvents()
+        time.sleep(0.01)
+    app.processEvents()
+
+
+def _hint_pdf(path):
+    import pymupdf
+    doc = pymupdf.open()
+    for i, title in enumerate(["契約書", None, "請求書", None]):
+        p = doc.new_page(width=595, height=842)
+        if title:
+            p.insert_text((72, 80), title, fontsize=20, fontname="japan")
+        p.insert_text((72, 300), "本文の行です。本文の行です。本文の行です。", fontname="japan")
+        p.insert_text((290, 820), f"{1 if title else 2}/2", fontsize=9)
+    doc.save(str(path))
+    doc.close()
+
+
+def test_split_page_local_estimate_shows_candidates(app, win, tmp_path):
+    src = tmp_path / "候補.pdf"
+    _hint_pdf(src)
+    page = win.pages["split"]
+    from ltl_prep.gui.pages.split import MODE_AI, MODE_LOCAL
+    assert page.current_mode() == MODE_LOCAL
+    ai_index = page.mode.findData(MODE_AI)
+    assert not page.mode.model().item(ai_index).isEnabled()   # AI推定はまだ選べない
+
+    page.source.set_path(str(src))
+    _wait_hints(app, page)
+    _wait_thumbs(app, page.grid)
+    assert set(page.grid.candidates) == {2}
+    assert page.grid.marks == set()                          # 候補は区切りにならない
+    assert not page.run_button.isEnabled()
+    assert "候補が1件" in page.hint_label.text()
+    assert "候補（確信度" in page.grid.item(2).toolTip() or "区切りの候補" in page.grid.item(2).toolTip()
+
+    assert page.accept_high_button.isEnabled()
+    page.accept_high_button.click()
+    assert page.grid.marks == {2}
+    assert not page.accept_high_button.isEnabled()
+    assert page.run_button.isEnabled()
+
+
+def test_split_page_manual_mode_hides_candidates(app, win, tmp_path):
+    src = tmp_path / "候補.pdf"
+    _hint_pdf(src)
+    page = win.pages["split"]
+    from ltl_prep.gui.pages.split import MODE_LOCAL, MODE_MANUAL
+    page.mode.setCurrentIndex(page.mode.findData(MODE_MANUAL))
+    page.source.set_path(str(src))
+    _wait_thumbs(app, page.grid)
+    assert not page.hints_running() and page.grid.candidates == {}
+    assert page.accept_high_button.isHidden() and page.hint_label.isHidden()
+    page.mode.setCurrentIndex(page.mode.findData(MODE_LOCAL))   # 切り替えると探し始める
+    _wait_hints(app, page)
+    assert set(page.grid.candidates) == {2}
+
+
+def test_split_page_reload_drops_old_candidates(app, win, tmp_path):
+    from conftest import make_pdf
+    a, b = tmp_path / "a.pdf", tmp_path / "b.pdf"
+    _hint_pdf(a)
+    make_pdf(b, pages=2)
+    page = win.pages["split"]
+    page.source.set_path(str(a))
+    page.source.set_path(str(b))
+    _wait_hints(app, page)
+    _wait_thumbs(app, page.grid)
+    assert page.grid.candidates == {}
+
+
 def test_startup_shows_split(win):
     """墨消しは任意の段階なので、起動時は分割の画面を出す。"""
     assert win.current_key() == "split"
