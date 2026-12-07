@@ -9,6 +9,7 @@ AIは使わず、PCの中だけで調べる（ローカル推定）。候補は�
   - 標目の文字が、1ページ目の文字（テキスト層）やファイル名に含まれる度合い
   - 作成年月日が1ページ目の日付と一致する（和暦・西暦を同じ日付として比べる）
   - 作成者の文字が1ページ目に含まれる度合い
+テキスト層のないPDF（画像だけ）は、1ページ目の上半分をローカルOCRで読む（モデルがあるとき）。
 「含まれる度合い」は2文字ずつの組（バイグラム）がどれだけ見つかるかで測る。
 
 1つの行には1つのPDFだけを当てる（点の高い組から順に決める）。
@@ -71,6 +72,7 @@ class OrderEstimate:
     hints: list[OrderHint]        # 説明書の順。見つからないPDFは最後
     missing_rows: list[ScheduleRow] = field(default_factory=list)   # PDFが見つからない行
     skipped_cells: int = 0        # 号証として読めなかった行（範囲表記など）
+    ocr_files: int = 0            # テキスト層がなく OCR で読んだPDFの数
 
 
 # --- 文字の扱い --------------------------------------------------------------
@@ -188,18 +190,31 @@ def read_schedule(path: str) -> tuple[list[ScheduleRow], int]:
 
 # --- PDF の文字 -------------------------------------------------------------
 
-def pdf_text(path: str) -> str:
-    """先頭のページのテキスト層を読む。読めなければ空文字（画像だけのPDFも空になる）。"""
+OCR_TOP_RATIO = 0.5       # 画像だけのPDFで OCR する範囲（1ページ目の上半分：表題・日付・作成者が多い）
+MIN_TEXT_CHARS = 8
+
+
+def pdf_text(path: str, use_ocr: bool = False) -> tuple[str, bool]:
+    """先頭のページのテキスト層を読む。(文字, OCR で読んだか) を返す。
+
+    テキスト層がほとんどなく use_ocr なら、1ページ目の上半分を OCR で読む。
+    読めなければ空文字。
+    """
     try:
         with pymupdf.open(path) as doc:
-            if doc.needs_pass or doc.is_encrypted:
-                return ""
+            if doc.needs_pass or doc.is_encrypted or doc.page_count < 1:
+                return "", False
             parts = []
             for i in range(min(TEXT_PAGES, doc.page_count)):
                 parts.append(doc[i].get_text())
-            return "".join(parts)[:MAX_TEXT_CHARS]
+            text = "".join(parts)[:MAX_TEXT_CHARS]
+            if len(_norm(text)) >= MIN_TEXT_CHARS or not use_ocr:
+                return text, False
+            from ltl_prep.core import ocr
+            lines = ocr.read_page(doc[0], top_ratio=OCR_TOP_RATIO)
+            return "\n".join(ln.text for ln in lines)[:MAX_TEXT_CHARS], True
     except Exception:  # noqa: BLE001 — 読めないPDFは手がかりなしとして扱う
-        return ""
+        return "", False
 
 
 def _stamps_in(text: str) -> set[tuple]:
@@ -215,43 +230,71 @@ def _stamps_in(text: str) -> set[tuple]:
 
 # --- 点数 -------------------------------------------------------------------
 
-def score_pair(row: ScheduleRow, name: str, text: str) -> tuple[float, list[str]]:
-    """1つのPDF（ファイル名と文字）と説明書の1行の点数（0〜1）と理由。"""
+@dataclass(frozen=True)
+class _FileInfo:
+    """1つのPDFから先に取り出しておく手がかり（行ごとに作り直さないため）。"""
+    kosho_key: tuple | None
+    stamps: frozenset
+    text_g: frozenset
+    name_g: frozenset
+    dates: frozenset
+
+
+@dataclass(frozen=True)
+class _RowInfo:
+    title: str
+    author: str
+
+
+def _file_info(name: str, text: str) -> _FileInfo:
     stem = Path(name).stem
     fk = kosho_mod.parse_kosho(stem)
-    if fk is not None and fk.key() == row.kosho.key():
+    return _FileInfo(kosho_key=fk.key() if fk else None, stamps=frozenset(_stamps_in(text)),
+                     text_g=frozenset(_grams(_norm(text))), name_g=frozenset(_grams(_norm(stem))),
+                     dates=frozenset(find_dates(text)))
+
+
+def _row_info(row: ScheduleRow) -> _RowInfo:
+    return _RowInfo(title=clean_title(row.title), author=_norm(row.author))
+
+
+def _score(row: ScheduleRow, ri: _RowInfo, fi: _FileInfo) -> tuple[float, list[str]]:
+    key = row.kosho.key()
+    if fi.kosho_key == key:
         return 1.0, [f"ファイル名の番号が{row.label}"]
-    if row.kosho.key() in _stamps_in(text):
+    if key in fi.stamps:
         return 1.0, [f"1ページ目に{row.label}の印"]
-    text_n = _norm(text)
-    text_g = _grams(text_n)
-    name_g = _grams(_norm(stem))
     reasons: list[str] = []
     score = 0.0
-    title = clean_title(row.title)
-    if title:
-        c = max(containment(title, text_g), containment(title, name_g))
+    if ri.title:
+        c = max(containment(ri.title, fi.text_g), containment(ri.title, fi.name_g))
         if c >= 0.5:
             reasons.append(f"標目「{row.title}」が{'ほぼ' if c < 0.9 else ''}一致")
         score += W_TITLE * c
-    if row.date is not None and row.date in find_dates(text):
+    if row.date is not None and row.date in fi.dates:
         score += W_DATE
         reasons.append("作成日が一致")
-    author = _norm(row.author)
-    if len(author) >= 2:
-        c = containment(author, text_g)
+    if len(ri.author) >= 2:
+        c = containment(ri.author, fi.text_g)
         if c >= 0.6:
             reasons.append(f"作成者「{row.author}」が見つかる")
         score += W_AUTHOR * c
     return min(score, 1.0), reasons
 
 
+def score_pair(row: ScheduleRow, name: str, text: str) -> tuple[float, list[str]]:
+    """1つのPDF（ファイル名と文字）と説明書の1行の点数（0〜1）と理由。"""
+    return _score(row, _row_info(row), _file_info(name, text))
+
+
 def match(rows: list[ScheduleRow], files: list[tuple[str, str]]) -> OrderEstimate:
     """rows と files（(パス, 文字) の並び）を突き合わせる。点の高い組から1対1で決める。"""
     scores: dict[tuple[int, int], tuple[float, list[str]]] = {}
+    row_infos = [_row_info(r) for r in rows]
     for fi, (path, text) in enumerate(files):
+        info = _file_info(Path(path).name, text)
         for ri, row in enumerate(rows):
-            scores[(fi, ri)] = score_pair(row, Path(path).name, text)
+            scores[(fi, ri)] = _score(row, row_infos[ri], info)
     order = sorted(scores.items(), key=lambda kv: (-kv[1][0], kv[0][1], kv[0][0]))
     file_to_row: dict[int, int] = {}
     used_rows: set[int] = set()
@@ -288,21 +331,33 @@ def _level(score: float, margin: float) -> str:
     return LOW
 
 
-def estimate_order(schedule_path: str, pdf_paths: list[str], progress=None) -> OrderEstimate:
-    """証拠説明書とPDFを読んで突き合わせる。どちらのファイルも変更しない。"""
+def estimate_order(schedule_path: str, pdf_paths: list[str], progress=None,
+                   use_ocr: bool | None = None) -> OrderEstimate:
+    """証拠説明書とPDFを読んで突き合わせる。どちらのファイルも変更しない。
+
+    use_ocr: テキスト層のないPDFを OCR で読むか。None ならモデルがあるときだけ読む。
+    """
     rows, skipped = read_schedule(schedule_path)
+    if use_ocr is None:
+        from ltl_prep.core import ocr
+        use_ocr = ocr.available()
     if len(pdf_paths) > MAX_FILES:
         raise ValueError(f"PDFが多すぎます（{MAX_FILES}件まで）。")
     files = []
+    ocr_count = 0
     total = len(pdf_paths)
     for i, p in enumerate(pdf_paths):
         if progress is not None:
             progress(i, total)
-        files.append((str(p), pdf_text(str(p))))
+        text, by_ocr = pdf_text(str(p), use_ocr)
+        files.append((str(p), text))
+        if by_ocr:
+            ocr_count += 1
     if progress is not None:
         progress(total, total)
     est = match(rows, files)
     est.skipped_cells = skipped
+    est.ocr_files = ocr_count
     return est
 
 

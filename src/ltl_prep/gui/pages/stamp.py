@@ -17,11 +17,12 @@ import os
 from pathlib import Path
 
 from PyQt6.QtCore import QItemSelectionModel, QRect, QSize, Qt, pyqtSignal
-from PyQt6.QtGui import QColor, QFont, QFontMetricsF, QImage, QPainter, QPixmap, QTransform
+from PyQt6.QtGui import QAction, QColor, QFont, QFontMetricsF, QImage, QPainter, QPixmap, QTransform
 from PyQt6.QtWidgets import (
     QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QFileDialog, QFrame,
-    QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
-    QPushButton, QRadioButton, QSpinBox, QStyle, QStyledItemDelegate, QVBoxLayout,
+    QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu,
+    QPushButton, QRadioButton, QSpinBox, QStyle, QStyledItemDelegate, QToolButton, QVBoxLayout,
+    QWidgetAction,
 )
 
 from ...core import order_hints, rename_input, split, stamp
@@ -43,6 +44,8 @@ PREVIEW_WIDTH = 220
 MAX_ERRORS_SHOWN = 10
 MAX_WARNINGS_SHOWN = 4
 HINT_COL_WIDTH = 130
+ORDER_NOTE = ("完成した証拠説明書がある場合に、その号証・標目・作成日・作成者を読み取ってPDFを並べ替え、"
+              "証拠番号の候補を入れます。PCの中だけで調べ、AIは使いません。確かめてから「番号を付ける」を押してください。")
 CHECK_LEVELS = (order_hints.MID, order_hints.LOW, order_hints.NONE)   # 黄色にして確かめてもらう確信度
 
 
@@ -70,6 +73,8 @@ def describe_order(est, plan) -> str:
         labels = "、".join(r.label for r in est.missing_rows[:5])
         more = f" ほか{len(est.missing_rows) - 5}件" if len(est.missing_rows) > 5 else ""
         text += f"\n説明書にあってPDFが見つからない号証：{labels}{more}"
+    if est.ocr_files:
+        text += f"\nテキスト層のないPDF{est.ocr_files}件は、1ページ目の上半分をPCの中でOCRして読みました。"
     if est.skipped_cells:
         text += f"\n読めなかった号証の欄が{est.skipped_cells}行あります（範囲の表記など）。"
     for w in plan.warnings[:MAX_WARNINGS_SHOWN]:
@@ -249,13 +254,27 @@ class StampPage(Page):
         self.add_button = QPushButton("ファイルを追加…")
         self.add_button.clicked.connect(self._add_files)
         top.addWidget(self.add_button)
-        self.order_button = QPushButton("証拠説明書から並べる…")
-        self.order_button.setToolTip(
-            "既存の証拠説明書（xlsx・csv・docx）の号証・標目・作成日・作成者と、\n"
-            "各PDFのファイル名・1ページ目の文字をPCの中だけで突き合わせて、並び順と番号の候補を入れます。\n"
-            "AIは使いません。確かめてから「番号を付ける」を押してください。")
-        self.order_button.clicked.connect(self._choose_schedule)
-        top.addWidget(self.order_button)
+        # 使う場面が限られる機能は「▾」のメニューにしまい、画面を増やさない
+        self.more_button = QToolButton()
+        self.more_button.setText("▾")
+        self.more_button.setToolTip("そのほかの操作")
+        self.more_button.setAccessibleName("そのほかの操作")
+        self.more_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        menu = QMenu(self.more_button)
+        self.order_action = QAction("証拠説明書から並べる…", menu)
+        self.order_action.triggered.connect(self._choose_schedule)
+        menu.addAction(self.order_action)
+        note = QLabel(ORDER_NOTE)
+        note.setObjectName("menuNote")
+        note.setWordWrap(True)
+        note.setFixedWidth(320)
+        note.setContentsMargins(24, 0, 12, 8)
+        note.setStyleSheet(f"color: {theme.SUBTEXT};")
+        note_action = QWidgetAction(menu)
+        note_action.setDefaultWidget(note)
+        menu.addAction(note_action)
+        self.more_button.setMenu(menu)
+        top.addWidget(self.more_button)
         self.body.addLayout(top)
         self.order_label = sub_label()
         self.order_label.setTextFormat(Qt.TextFormat.PlainText)
@@ -544,7 +563,7 @@ class StampPage(Page):
         self.summary_error.setText(self._plan_error)
         self.summary_error.setVisible(bool(self._plan_error))
         has = bool(entries)
-        self.order_button.setEnabled(has)
+        self.order_action.setEnabled(has)
         for b in (self.up_button, self.down_button, self.branch_button, self.unbranch_button,
                   self.rotate_button, self.remove_button):
             b.setEnabled(has)

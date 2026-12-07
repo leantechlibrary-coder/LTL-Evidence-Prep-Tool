@@ -1193,3 +1193,13 @@ def test_about_shows_version_and_licenses(app, win):
 def test_about_reports_missing_license_file():
     from ltl_prep.gui.pages.about import read_license
     assert "見つかりません" in read_license("NO_SUCH_FILE.txt")
+
+
+def test_stamp_order_is_tucked_in_menu(win):
+    from ltl_prep.gui.pages.stamp import ORDER_NOTE
+    page = win.pages["stamp"]
+    assert not hasattr(page, "order_button")                 # 上の列にボタンを増やさない
+    acts = page.more_button.menu().actions()
+    assert acts[0].text() == "証拠説明書から並べる…"
+    assert acts[1].defaultWidget().text() == ORDER_NOTE      # 近くに説明
+    assert not acts[0].isEnabled()                            # PDFがないうちは押せない
