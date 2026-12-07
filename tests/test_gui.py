@@ -438,6 +438,60 @@ def test_redact_canvas_drag_draws_box_in_page_points(app, win, tmp_path):
     page.stop_loading()
 
 
+def test_redact_view_is_large_and_zooms(app, win, tmp_path):
+    """墨消しのページは既定で幅いっぱいに大きく出し、拡大すると細かく描き直す。拡大中も座標は正しい。"""
+    from PyQt6.QtCore import QPoint, QPointF, Qt
+    from PyQt6.QtTest import QTest
+    from ltl_prep.gui.pages import redact as rp
+    src = tmp_path / "z.pdf"
+    _secret_pdf(src)
+    page = win.pages["redact"]
+    win.show_page("redact")
+    win.resize(1100, 800)
+    win.show()
+    assert page.source.set_path(str(src))
+    app.processEvents()
+    v, c = page.view, page.canvas
+    assert v.mode == rp.FIT_WIDTH
+    fit_page = v.fit_scale(rp.FIT_PAGE)
+    assert v.current_scale() > fit_page * 1.3      # 全体表示より大きい（A4縦は縦に長いため）
+    assert c.target_rect().width() > v.viewport().width() * 0.85
+
+    v.set_zoom(3.0)
+    app.processEvents()
+    assert page.zoom_label.text() == "300%"
+    assert c.width() > v.viewport().width() and v.horizontalScrollBar().maximum() > 0
+    page._render_timer.stop()
+    page._ensure_resolution()
+    assert c.image.width() >= min(rp.redact.MAX_VIEW_WIDTH, int(595 * 3.0)) * 0.9   # 拡大に合わせて描き直した
+
+    # 拡大した状態でのドラッグも、ページのポイントで正しく記録される
+    t = c.target_rect()
+    a = QPoint(int(t.left() + 100 * 3.0), int(t.top() + 50 * 3.0))
+    b = QPoint(int(t.left() + 200 * 3.0), int(t.top() + 80 * 3.0))
+    QTest.mousePress(c, Qt.MouseButton.LeftButton, pos=a)
+    QTest.mouseMove(c, b)
+    QTest.mouseRelease(c, Qt.MouseButton.LeftButton, pos=b)
+    box = page.core_boxes()[-1]
+    assert abs(box.x0 - 100) < 1 and abs(box.y0 - 50) < 1 and abs(box.x1 - 200) < 1 and abs(box.y1 - 80) < 1
+
+    # 段階での拡大・縮小、ページ全体、幅に合わせる
+    v.step_zoom(1)
+    assert v.current_scale() == 4.0 and not page.zoom_in_button.isEnabled()
+    v.set_zoom(1.0, anchor=QPointF(c.target_rect().center()))
+    assert v.current_scale() == 1.0
+    v.step_zoom(-1)
+    assert v.current_scale() == 0.9
+    page.fit_page_button.click()
+    assert abs(v.current_scale() - v.fit_scale(rp.FIT_PAGE)) < 1e-9
+    assert c.height() <= v.viewport().height()
+    page.fit_width_button.click()
+    assert v.mode == rp.FIT_WIDTH
+    page.go_to(2)                                     # 倍率の決め方はページをめくっても保つ
+    assert v.mode == rp.FIT_WIDTH and c.image is not None
+    page.stop_loading()
+
+
 def test_redact_page_end_to_end(app, win, tmp_path):
     import pymupdf
     from PyQt6.QtCore import QRectF

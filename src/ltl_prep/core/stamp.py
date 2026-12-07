@@ -32,7 +32,7 @@ from typing import List, Tuple, Optional
 
 import pymupdf  # PyMuPDF
 
-from ltl_prep.core import safepath
+from ltl_prep.core import pagebox, safepath
 from ltl_prep.core.kosho import normalize_alnum, parse_kosho
 
 
@@ -397,6 +397,7 @@ def stamp_one(src: str, dst, stamp_text: str,
             for pg in doc:
                 pg.set_rotation((pg.rotation + rotate) % 360)
         if do_print:
+            pagebox.fit_cropbox_to_mediabox(doc, 0)   # はみ出した CropBox だと刻印が用紙の外に入る
             stamp_evidence_number(doc[0], stamp_text, font_size, font_color)
             subset_embedded_fonts(doc)  # 埋め込みフォントを実使用グリフへ削減
         safepath.save_pdf_new(doc, dst)

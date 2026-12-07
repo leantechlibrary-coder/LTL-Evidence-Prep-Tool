@@ -119,6 +119,61 @@ def test_embedded_font_on_rotated_page(tmp_path):
     assert any("LTL" in bf for bf in _basefonts(dst))
 
 
+def _make_crop_outside(path, mediabox, cropbox, rotate=0):
+    """表示範囲（CropBox）が用紙（MediaBox）からはみ出したPDF（スキャナ等の出力にある）。"""
+    doc = pymupdf.open()
+    pg = doc.new_page()
+    pg.draw_rect(pymupdf.Rect(0, 0, 2000, 2000), color=None, fill=(0.9, 0.6, 0.3))
+    doc.xref_set_key(pg.xref, "MediaBox", "[%g %g %g %g]" % mediabox)
+    doc.xref_set_key(pg.xref, "CropBox", "[%g %g %g %g]" % cropbox)
+    doc.xref_set_key(pg.xref, "Rotate", str(rotate))
+    doc.save(str(path))
+    doc.close()
+
+
+@pytest.mark.parametrize("mediabox, cropbox", [
+    ((0, 0, 595, 842), (0, 0, 1000, 1000)),        # 用紙より大きい
+    ((0, 0, 595, 842), (300, 400, 900, 1200)),     # 右上へずれている
+    ((100, 200, 695, 1042), (0, 0, 1000, 1000)),   # 用紙の原点が0でない
+    ((-50, -50, 545, 792), (-100, -100, 400, 500)),
+])
+@pytest.mark.parametrize("rotate", [0, 90, 180, 270])
+def test_stamp_when_cropbox_exceeds_mediabox(tmp_path, mediabox, cropbox, rotate):
+    """回帰（2026-12-07）：CropBox がはみ出したページで、刻印が用紙の外に入り検出できなかった。"""
+    src, dst = tmp_path / "s.pdf", tmp_path / "甲005.pdf"
+    _make_crop_outside(src, mediabox, cropbox, rotate)
+    with pymupdf.open(str(src)) as doc:
+        rect_before = doc[0].rect
+        pix_before = doc[0].get_pixmap().samples
+    st.stamp_one(str(src), dst, "甲005")           # 検出できなければ RuntimeError
+    with pymupdf.open(str(dst)) as doc:
+        page = doc[0]
+        assert page.rect == rect_before               # 見えている範囲は変えない
+        hits = page.search_for("甲005")
+        assert hits and all(page.rect.contains(h * page.rotation_matrix) for h in hits)
+    # 直すのは刻印するコピーだけ。元ファイルの見た目もそのまま
+    with pymupdf.open(str(src)) as doc:
+        assert doc[0].get_pixmap().samples == pix_before
+
+
+def test_fit_cropbox_keeps_normal_pages_untouched():
+    from ltl_prep.core import pagebox
+    doc = pymupdf.open()
+    doc.new_page()
+    assert pagebox.fit_cropbox_to_mediabox(doc, 0) is False
+    assert doc.xref_get_key(doc[0].xref, "CropBox")[0] == "null"
+
+
+def test_fit_cropbox_rejects_crop_outside_paper():
+    from ltl_prep.core import pagebox
+    doc = pymupdf.open()
+    pg = doc.new_page()
+    doc.xref_set_key(pg.xref, "CropBox", "[1000 1000 1200 1200]")
+    doc = pymupdf.open("pdf", doc.tobytes())
+    with pytest.raises(ValueError):
+        pagebox.fit_cropbox_to_mediabox(doc, 0)
+
+
 def test_subsetting_keeps_output_small(tmp_path):
     src, dst = tmp_path / "s.pdf", tmp_path / "甲001.pdf"
     _make_blank(src)
