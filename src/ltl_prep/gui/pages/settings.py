@@ -187,7 +187,7 @@ class SettingsPage(Page):
         if ai:
             self.mode_note.setText("各PDFの1ページ目をAIで読み取ります。送り先・モデル・APIキーは下で設定します。")
         else:
-            self.mode_note.setText("各PDFの1ページ目の文字（文字がなければこのPCの中のOCR）から下書きを作ります。"
+            self.mode_note.setText("各PDFの1ページ目を、このPCの中で読み取って下書きを作ります。"
                                    "通信はしません。確かでない欄は黄色になります。\n"
                                    + LOCAL_READ_NOTE)
 
