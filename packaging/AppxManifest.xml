@@ -4,8 +4,9 @@
 
   この版は Store の既存の出品「証拠番号付与ツール」（Store ID 9PM38HPWFNGJ）の更新として出す
   （購入済みの人に無料で届けるため。2026-12-08 決定）。そのため：
-  [TODO] Identity の Name と Publisher は、番号付与ツールの出品の Partner Center「Product identity」の
-         値に置き換える（新しい出品を作らない）。1文字でも違うと別のアプリになり、更新として届かない。
+  Identity の Name・Publisher と PublisherDisplayName は、番号付与ツールの出品の Partner Center
+  「Product identity」の値（2026-12-08 に画面で確認）。1文字でも違うと別のアプリになり、更新として届かない。
+  公開中の番号付与ツールは 1.0.6.0。
   DisplayName は、同じ出品に追加で予約した名前と完全に一致させる（全角・半角・空白を含めて）。
   Application Id は番号付与ツールと同じ "App" のまま変えない（スタートメニューのピン留め等を引き継ぐ）。
   Version は build.ps1 が ltl_prep.__version__ から書き込むので、ここは 0.0.0.0 のままにする。
@@ -19,14 +20,14 @@
   IgnorableNamespaces="uap rescap">
 
   <Identity
-    Name="LeanTechLibrary.EvidencePrep"
-    Publisher="CN=XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX"
+    Name="39274LeanTechLibrary.320856D165F97"
+    Publisher="CN=E1D73041-BC1A-4C4D-8C9A-825BA5C2CA82"
     Version="0.0.0.0"
     ProcessorArchitecture="x64" />
 
   <Properties>
     <DisplayName>LTL 書証準備ツール</DisplayName>
-    <PublisherDisplayName>Lean Tech Library</PublisherDisplayName>
+    <PublisherDisplayName>LeanTechLibrary</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
   </Properties>
 

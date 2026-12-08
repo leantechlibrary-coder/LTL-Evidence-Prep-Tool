@@ -60,6 +60,12 @@ def test_manifest_continues_evidence_marker_listing():
     assert major >= 2
     app = _manifest().find("f:Applications/f:Application", NS)
     assert app.get("Id") == "App"
+    # Partner Center の番号付与ツールの「Product identity」の値（2026-12-08 確認）
+    root = _manifest()
+    ident = root.find("f:Identity", NS)
+    assert ident.get("Name") == "39274LeanTechLibrary.320856D165F97"
+    assert ident.get("Publisher") == "CN=E1D73041-BC1A-4C4D-8C9A-825BA5C2CA82"
+    assert root.find("f:Properties/f:PublisherDisplayName", NS).text == "LeanTechLibrary"
 
 
 def test_manifest_capabilities_are_minimal():

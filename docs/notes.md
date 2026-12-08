@@ -421,3 +421,10 @@ Opuさんが最後まで通しで使ってみての相談から、次の2つを�
 - 通信について：Store の状態の確認は Windows（Store のサービス）が行う。アプリは HTTP を使わない（CLAUDE.md の「通信は ai/ だけ」は変わらない）。
 - 確かめたこと：判定と画面の動きは偽の Store でテスト。Windows の CI で、本物の部品を読み込んで呼んでも落ちないことを確かめる（Store から入れていないので結果は製品版か不明）。本物の試用の状態は、Store で公開したあとでないと確かめられない（手で入れた MSIX は製品版扱い）。最初の公開後、別の Microsoft アカウントで確かめる。
 - exe の検査（check_bundle）に winrt を足し、第三者ライセンス一覧を作り直した（Windows 用ホイールを Linux に入れて生成。追加分だけの差分）。
+
+## 2026-12-08（Store：番号付与ツールの Product identity を入れた）
+
+- Opuさんに Partner Center の画面で確かめてもらった値をマニフェストに入れた：Name `39274LeanTechLibrary.320856D165F97`、Publisher `CN=E1D73041-BC1A-4C4D-8C9A-825BA5C2CA82`、PublisherDisplayName `LeanTechLibrary`。テストで固定した（書き換え事故で別アプリにならないように）。
+- PublisherDisplayName は、これまで仮に「Lean Tech Library」（空白あり）としていたが、Partner Center の値は空白なしの「LeanTechLibrary」。マニフェストはそちらに合わせた。アプリ内の著作権表記・設定の保存場所（QSettings の組織名）は「Lean Tech Library」のまま（Store の照合には使われない。保存場所を変えると設定が引き継がれないため）。
+- 公開中の番号付与ツールは 1.0.6.0（x64）。統合版の 2.0.0 はこれより上。
+
