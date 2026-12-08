@@ -59,8 +59,9 @@ Store に出す版には必ずタグを打つ（「このソフトについて�
 統合版は、Store の既存の出品「証拠番号付与ツール」（Store ID 9PM38HPWFNGJ）の**更新**として出す
 （購入済みの人に無料で届けるため。新しい出品は作らない）。
 
-- `AppxManifest.xml` の Identity `Name` と `Publisher`：**番号付与ツールの出品**の Partner Center「Product identity」の値
-  （1文字でも違うと別のアプリになり、購入済みの人に更新として届かない）
+- `AppxManifest.xml` の Identity `Name`・`Publisher` と `PublisherDisplayName` は、**番号付与ツールの出品**の
+  Partner Center「Product identity」の値を入れてある（2026-12-08。テストで固定）。
+  1文字でも違うと別のアプリになり、購入済みの人に更新として届かない。
 - `AppxManifest.xml` の `DisplayName`：予約した名前と完全一致（今は「LTL 書証準備ツール」。
   変えるなら `gui/main_window.py` の `APP_TITLE` も合わせる。テストが一致を確かめている）
 
