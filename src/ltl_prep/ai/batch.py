@@ -11,7 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from ltl_prep.ai import http, providers
-from ltl_prep.ai.bedrock_key import BedrockKeyError
+from ltl_prep.ai.bedrock_key import BedrockKeyError, parse_short_term_key
 from ltl_prep.core.schedule import ExtractionError, render_first_page_png, to_wareki
 
 
@@ -19,7 +19,8 @@ from ltl_prep.core.schedule import ExtractionError, render_first_page_png, to_wa
 class ItemResult:
     path: str
     fields: dict | None = None     # 成功時：title / author / date（和暦にしたもの）/ purpose
-    error: str = ""                # 失敗時：備考に書く理由
+    error: str = ""                # 失敗時：備考に書く理由（短く）
+    detail: str = ""               # 失敗時：画面に出す詳しい理由（AIサービスが返した文など）
 
 
 @dataclass
@@ -34,11 +35,29 @@ def _fatal_message(exc: Exception, provider: str) -> str | None:
     name = providers.DISPLAY_NAMES.get(provider, provider)
     if isinstance(exc, BedrockKeyError):
         return str(exc)
+    msg = _fatal_base(exc, provider, name)
+    detail = getattr(exc, "detail", "")
+    if msg and detail:
+        msg += f"（{name} の説明：{detail}）"
+    return msg
+
+
+def bedrock_region_hint(key: str) -> str:
+    """Bedrock で断られたときの一言。キーを発行したリージョンでモデルが使えないことが多い。"""
+    try:
+        region = parse_short_term_key(key).region
+    except BedrockKeyError:
+        return ""
+    return (f"キーのリージョン（{region}）でこのモデルが使えない可能性があります。"
+            "AWSコンソールでモデルを有効にしたリージョンに切り替えて、短期キーを発行し直してください。")
+
+
+def _fatal_base(exc: Exception, provider: str, name: str) -> str | None:
     if isinstance(exc, http.AuthError):
         if provider == providers.LMSTUDIO:
             return ("LM Studio が認証を求めています。このアプリはキーを送らないので、"
                     "LM Studio の Server Settings で「Require Authentication」をオフにしてください。")
-        return f"{name} のAPIキーが無効です。設定画面でキーを確かめてください。"
+        return f"{name} のAPIキーが無効か、このモデルを使う権限がありません。設定画面でキーとモデルを確かめてください。"
     if isinstance(exc, http.ModelNotFoundError):
         return f"{name} で指定したモデルが見つかりません。設定画面でモデル名を変えてください。"
     if isinstance(exc, http.RateLimitError):
@@ -73,11 +92,20 @@ def read_fields(paths: list[str], provider: str, model: str, key: str,
             continue
         except Exception as exc:  # noqa: BLE001
             fatal = _fatal_message(exc, provider)
+            # Bedrock で断られたら、まずリージョンのずれを疑う（12-08 の試用で実際にあった）
+            region_hint = ""
+            if provider == providers.BEDROCK and isinstance(
+                    exc, (http.AuthError, http.ModelNotFoundError, http.BadRequestError)):
+                region_hint = bedrock_region_hint(key)
+            if fatal and region_hint:
+                fatal += "\n" + region_hint
             if fatal:
                 out.stopped = fatal
                 break
             if isinstance(exc, http.ProviderError):
-                out.items.append(ItemResult(path, error="読み取り失敗（通信エラー）"))
+                kind = "AIサービスのエラー" if isinstance(exc, http.ServiceError) else "通信エラー"
+                detail = str(exc) + (" " + region_hint if region_hint else "")
+                out.items.append(ItemResult(path, error=f"読み取り失敗（{kind}）", detail=detail))
                 continue
             if isinstance(exc, ValueError):   # モデル名の形式など、設定の誤り
                 out.stopped = str(exc)

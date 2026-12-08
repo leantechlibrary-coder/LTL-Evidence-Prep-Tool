@@ -387,6 +387,7 @@ class SchedulePage(Page):
                                    | QAbstractItemView.EditTrigger.AnyKeyPressed)
         by_path = {self.row_path(r): r for r in self._ai_rows}
         ok = failed = 0
+        reasons = []   # 読み取れなかった詳しい理由（同じものは1回だけ）
         for item in res.items:
             r = by_path.get(item.path)
             if r is None:
@@ -399,6 +400,8 @@ class SchedulePage(Page):
                 ok += 1
             else:
                 self.set_cell(r, "remark", item.error)
+                if item.detail and item.detail not in reasons:
+                    reasons.append(item.detail)
                 failed += 1
         msg = f"{ok}件を読み取りました。"
         if failed:
@@ -407,8 +410,13 @@ class SchedulePage(Page):
         if res.cancelled:
             msg += f" 中止したため、{left}件は読み取っていません。"
         self.status_message.emit(msg)
+        errors = []
         if res.stopped:
-            self.show_error(res.stopped + (f"（{left}件は読み取っていません）" if left else ""))
+            errors.append(res.stopped + (f"（{left}件は読み取っていません）" if left else ""))
+        if reasons:
+            errors.append("読み取れなかった理由：" + " / ".join(reasons[:3]))
+        if errors:
+            self.show_error("\n".join(errors))
         self._update_ai_button()
 
     # --- PCの中で読み取る（AIなし） ---

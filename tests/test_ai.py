@@ -378,3 +378,55 @@ def test_schema_answer_still_validated():
     with pytest.raises(ExtractionError):
         P.extract_fields(P.OLLAMA, "gemma4:12b", "", PNG,
                          send=lambda *a, **k: {"message": {"content": json.dumps({"title": "x" * 500})}})
+
+
+# ---- 失敗の理由を見せる・Bedrock のリージョン（2026-12-08） -----------------
+
+def test_service_reason_is_kept_and_secret_hidden():
+    body = json.dumps({"message": "The provided model identifier is invalid. key bedrock-api-key-ABCDEFGHIJKLMNOP"}).encode()
+    detail = http._service_detail(body)
+    assert "model identifier is invalid" in detail and "ABCDEFGHIJ" not in detail
+    err = http._status_error(400, detail)
+    assert isinstance(err, http.BadRequestError) and err.status == 400
+    assert "model identifier is invalid" in str(err) and err.detail == detail
+    assert http._service_detail(json.dumps({"error": {"message": "x" * 500}}).encode()).endswith("…")
+    assert http._service_detail(b"<html>") == ""
+    assert isinstance(http._status_error(503), http.ServiceError)
+
+
+def test_real_http_error_body_reaches_message(monkeypatch):
+    import io
+    import urllib.error
+
+    class Opener:
+        def open(self, req, timeout):
+            raise urllib.error.HTTPError(req.full_url, 400, "Bad", {},
+                                         io.BytesIO(b'{"message":"outputConfig.textFormat: extraneous key"}'))
+    monkeypatch.setattr(http, "_opener", lambda: Opener())
+    with pytest.raises(http.BadRequestError) as e:
+        http.send_json("https://api.anthropic.com/v1/messages", {}, {}, 5)
+    assert "extraneous key" in str(e.value)
+
+
+def test_bedrock_thinking_ran_out():
+    resp = {"stopReason": "max_tokens", "output": {"message": {"content": [{"reasoningContent": {}}]}}}
+    with pytest.raises(http.ProviderError, match="上限"):
+        P.extract_text(P.BEDROCK, resp)
+
+
+@pytest.mark.parametrize("model, region, ok", [
+    ("global.anthropic.claude-sonnet-5-5", "us-east-1", True),
+    ("global.anthropic.claude-sonnet-5-5", "ap-northeast-1", True),
+    ("us.anthropic.claude-sonnet-5-5", "us-west-2", True),
+    ("us.anthropic.claude-sonnet-5-5", "ap-northeast-1", False),
+    ("jp.anthropic.claude-sonnet-4-5", "us-east-1", False),
+    ("jp.anthropic.claude-sonnet-4-5", "ap-northeast-1", True),
+    ("anthropic.claude-sonnet-5-5", "us-east-1", True),
+])
+def test_bedrock_region_and_profile(model, region, ok):
+    assert (P.bedrock_region_problem(model, region) == "") is ok
+
+
+def test_bedrock_region_mismatch_stops_before_sending():
+    with pytest.raises(ValueError, match="リージョン"):
+        P.build_request(P.BEDROCK, "jp.anthropic.claude-sonnet-4-5", make_short_key("us-east-1"), PNG)
