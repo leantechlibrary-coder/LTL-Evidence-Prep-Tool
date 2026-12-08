@@ -40,14 +40,40 @@ DET_UNCLIP = 1.6           # 箱を広げる割合（DB 法の後処理と同じ
 DET_MIN_SIDE = 4           # これより細い箱は捨てる（画素）
 MAX_BOXES = 300            # 1回に読む行の上限
 
-REC_HEIGHT = 48            # 認識モデルの入力の高さ
+REC_HEIGHT = 48            # 認識モデルの入力の高さ（モデルが高さを決めていればそちらを使う）
 REC_MAX_WIDTH = 1600       # 認識に描く1行の幅の上限（画素）
 REC_BATCH = 8
 LOW_CONFIDENCE = 0.80      # 行の確信度がこれ未満なら low_confidence
+LOW_CHAR_CONFIDENCE = 0.5  # 一番自信のない文字の確率がこれ未満でも low_confidence
 VERTICAL_RATIO = 1.5       # 高さ/幅 がこれ以上の箱は縦書きとみなす
+RETRY_CONFIDENCE = 0.90    # これ未満の行は、赤い印影を消した画像でも読み直す
+FLIP_TRY_CONFIDENCE = 0.8   # 先頭の行の平均がこれ未満なら、上下逆さまでも読んで良い方を採る
+
+# 前処理の目安
+SKEW_MIN_DEG = 0.3         # これ未満の傾きは直さない
+SKEW_MAX_DEG = 10.0        # これより大きい傾きは向きの問題として扱い、直さない
+SMALL_TEXT_PX = 18         # 行の高さの中央値がこれ未満なら、解像度を上げて読み直す
+HIGH_DPI = 300
+HIGH_MAX_SIDE = 3600
+SHADOW_BLOCK = 32          # 背景むらの推定の区画（画素）
+SHADOW_STD = 12.0          # 区画の背景のばらつきがこれより大きいときだけ明るさをそろえる
 
 # 認識モデルは数字と漢字の間などに空白を入れることがある。日本語の文字に接する空白は除く
 _SPACE_NEAR_CJK = re.compile(r"(?<=[^\x00-\x7F])[ \u3000]+|[ \u3000]+(?=[^\x00-\x7F])")
+
+# 日付・金額の行を解き直すときに許す字
+NUMERIC_CHARS = set("0123456789０１２３４５６７８９〇一二三四五六七八九十年月日元令和平成昭RHS.,/-、円¥￥金万千百 ")
+_NUMERIC_HINT = re.compile(r"(年.*月|月.*日|円|¥|￥|[0-9OolI]{2,}[/.][0-9OolI]{1,2})")
+_DATE_OR_AMOUNT = re.compile(r"([0-9]{1,4}年[0-9]{1,2}月|[0-9]{4}/[0-9]{1,2}/[0-9]{1,2}|[0-9][0-9,]*円|[¥￥][0-9][0-9,]*)")
+
+
+def _looks_numeric(text: str) -> bool:
+    return bool(_NUMERIC_HINT.search(text)) and bool(re.search(r"[OolI]", text) or re.search(r"[0-9]", text))
+
+
+def _is_date_or_amount(text: str) -> bool:
+    return bool(_DATE_OR_AMOUNT.search(text)) and not re.search(r"[OolI]", text)
+
 
 _lock = threading.Lock()
 _engine = None
@@ -60,6 +86,17 @@ class OcrLine:
     rect: tuple[float, float, float, float]   # ページの見た目の座標（ポイント）x0, y0, x1, y1
     vertical: bool = False
     low_confidence: bool = False
+    min_char_conf: float = 1.0         # 一番自信のない文字の確率
+
+
+@dataclass(frozen=True)
+class OcrParams:
+    """検出の設定（評価セットで決め直すため、まとめて渡せるようにした）。"""
+    dpi: int = DET_DPI
+    thresh: float = DET_THRESH
+    box_thresh: float = DET_BOX_THRESH
+    unclip: float = DET_UNCLIP
+    max_side: int = DET_MAX_SIDE
 
 
 def model_paths(model_dir: Path | None = None) -> tuple[Path, Path]:
@@ -101,9 +138,13 @@ class _Engine:
         self.chars = ["", *chars, " "]   # 0 は CTC の空白（blank）
 
     # --- 検出 ---
-    def detect(self, rgb):
-        """RGB 画像（H×W×3 uint8）から行の箱 [(x0, y0, x1, y1, score)] を返す（画素）。"""
+    def detect(self, rgb, params: "OcrParams | None" = None, want_skew: bool = False):
+        """RGB 画像（H×W×3 uint8）から行の箱 [(x0, y0, x1, y1, score)] を返す（画素）。
+
+        want_skew なら (箱, 傾きの度数) を返す。傾きは横に長い部分の画素の分布（モーメント）から出す。
+        """
         np = self.np
+        params = params or OcrParams()
         h, w = rgb.shape[:2]
         ph, pw = math.ceil(h / 32) * 32, math.ceil(w / 32) * 32
         img = np.full((ph, pw, 3), 255, dtype=np.uint8)   # 32の倍数まで白で埋める（縮めない）
@@ -112,45 +153,78 @@ class _Engine:
         x = (x - 0.5) / 0.5
         x = x.transpose(2, 0, 1)[None]
         prob = self.det.run(None, {self.det.get_inputs()[0].name: x})[0][0, 0, :h, :w]
-        mask = prob > DET_THRESH
+        mask = prob > params.thresh
         # 2×2 で太らせる（use_dilation と同じ）
         mask[:-1, :] |= mask[1:, :]
         mask[:, :-1] |= mask[:, 1:]
         boxes = []
+        angles = []
         for (y0, x0, y1, x1) in _components(mask):
             bw, bh = x1 - x0 + 1, y1 - y0 + 1
             if min(bw, bh) < 3:
                 continue
             score = float(prob[y0:y1 + 1, x0:x1 + 1].mean())
-            if score < DET_BOX_THRESH:
+            if score < params.box_thresh:
                 continue
-            d = bw * bh * DET_UNCLIP / (2 * (bw + bh))
+            if want_skew and bw >= 4 * bh and bw >= 60:
+                ang = _moment_angle(np, prob[y0:y1 + 1, x0:x1 + 1] > params.thresh)
+                if ang is not None:
+                    angles.append(ang)
+            d = bw * bh * params.unclip / (2 * (bw + bh))
             box = (max(0.0, x0 - d), max(0.0, y0 - d), min(float(w), x1 + 1 + d), min(float(h), y1 + 1 + d))
             if min(box[2] - box[0], box[3] - box[1]) < DET_MIN_SIDE:
                 continue
             boxes.append((*box, score))
         boxes.sort(key=lambda b: (round(b[1] / 8), b[0]))
-        return boxes[:MAX_BOXES]
+        boxes = boxes[:MAX_BOXES]
+        if want_skew:
+            skew = float(np.median(angles)) if len(angles) >= 5 else 0.0
+            return boxes, skew
+        return boxes
 
     # --- 認識 ---
     def recognize(self, crops):
-        """crops: 高さ REC_HEIGHT の RGB 画像の並び。[(文字, 確信度)] を返す。"""
+        """crops: 高さ REC_HEIGHT の RGB 画像の並び。[(文字, 確信度, 一番低い文字の確率)] を返す。
+
+        幅の近い行をまとめて読む（短い行が長い行に合わせて余白で埋まらないように）。結果は元の順に戻す。
+        日付・金額らしい行は、数字と年月日などの字だけを許して解き直す（「2O24年」→「2024年」）。
+        """
         np = self.np
-        out = []
-        for i in range(0, len(crops), REC_BATCH):
-            batch = crops[i:i + REC_BATCH]
+        order = sorted(range(len(crops)), key=lambda k: crops[k].shape[1])
+        out: list = [None] * len(crops)
+        for i in range(0, len(order), REC_BATCH):
+            idxs = order[i:i + REC_BATCH]
+            batch = [crops[k] for k in idxs]
             width = max(c.shape[1] for c in batch)
             x = np.zeros((len(batch), 3, REC_HEIGHT, width), dtype=np.float32)
             for j, c in enumerate(batch):
                 t = c[:, :, ::-1].astype(np.float32) / 255.0
                 x[j, :, :, :c.shape[1]] = ((t - 0.5) / 0.5).transpose(2, 0, 1)
             probs = self.rec.run(None, {self.rec.get_inputs()[0].name: x})[0]
-            for p in probs:
-                out.append(self._decode(p))
+            for k, p in zip(idxs, probs):
+                out[k] = self._decode_best(p)
         return out
 
-    def _decode(self, p):
+    def _decode_best(self, p):
+        text, score, low = self._decode(p)
+        if _looks_numeric(text):
+            alt = self._decode(p, allowed=self._numeric_ids())
+            if alt[0] and _is_date_or_amount(alt[0]) and not _is_date_or_amount(text) and alt[1] >= score - 0.05:
+                return alt
+        return text, score, low
+
+    def _numeric_ids(self):
+        if getattr(self, "_num_ids", None) is None:
+            self._num_ids = {i for i, c in enumerate(self.chars) if c and c in NUMERIC_CHARS}
+        return self._num_ids
+
+    def _decode(self, p, allowed=None):
         np = self.np
+        if allowed is not None:
+            mask = np.full(p.shape[1], -1.0, dtype=p.dtype)
+            ids = [i for i in allowed if i < p.shape[1]] + [0]
+            mask[ids] = 0.0
+            p = np.where(mask[None, :] < 0, 0.0, p)
         idx = p.argmax(axis=1)
         conf = p.max(axis=1)
         keep = np.ones(len(idx), dtype=bool)
@@ -159,7 +233,86 @@ class _Engine:
         chars = [self.chars[k] if k < len(self.chars) else "" for k in idx[keep]]
         text = _SPACE_NEAR_CJK.sub("", "".join(chars)).strip()
         score = float(conf[keep].mean()) if keep.any() else 0.0
-        return text, score
+        low = float(conf[keep].min()) if keep.any() else 0.0
+        return text, score, low
+
+
+def _moment_angle(np, m):
+    """二値の部分画像の、画素の分布の傾き（度。右下がりが正）。"""
+    ys, xs = np.nonzero(m)
+    if len(xs) < 20:
+        return None
+    xs = xs - xs.mean()
+    ys = ys - ys.mean()
+    mu20, mu02, mu11 = (xs * xs).mean(), (ys * ys).mean(), (xs * ys).mean()
+    return math.degrees(0.5 * math.atan2(2 * mu11, mu20 - mu02))
+
+
+def projection_skew(rgb, max_deg: float = SKEW_MAX_DEG, step: float = 0.25) -> float:
+    """行の並びを水平に直すために回す角度（度。_render_full の angle に渡す値）を、横方向の濃さの分布から推す。
+
+    傾いた行どうしがつながって検出の箱が少ないときに使う。角度ごとに、暗い画素を
+    その角度で横に投影した行ごとの数を数え、山と谷がいちばん鋭い角度を採る。
+    """
+    import numpy as np
+    g = rgb.mean(axis=2) if rgb.ndim == 3 else rgb
+    s = max(1, int(max(g.shape) / 1000))
+    g = g[::s, ::s]
+    ys, xs = np.nonzero(g < 128)
+    if len(xs) < 200:
+        return 0.0
+    xs = xs - g.shape[1] / 2
+    best, best_score = 0.0, -1.0
+    n = int(round(max_deg / step))
+    for k in range(-n, n + 1):
+        a = k * step
+        rows = np.round(ys - xs * math.tan(math.radians(a))).astype(np.int64)
+        rows -= rows.min()
+        hist = np.bincount(rows).astype(np.float64)
+        score = float(np.sum(np.diff(hist) ** 2))
+        if score > best_score:
+            best, best_score = -a, score
+    return best
+
+
+def drop_red(rgb):
+    """赤い印影（朱肉）の画素を白にする。印影の下の黒い文字は残る。"""
+    import numpy as np
+    a = rgb.astype(np.int16)
+    r, g, b = a[:, :, 0], a[:, :, 1], a[:, :, 2]
+    red = (r > 150) & (r - g > 60) & (r - b > 60)
+    out = rgb.copy()
+    out[red] = 255
+    return out
+
+
+def red_fraction(rgb) -> float:
+    import numpy as np
+    if rgb.size == 0:
+        return 0.0
+    a = rgb.astype(np.int16)
+    r, g, b = a[:, :, 0], a[:, :, 1], a[:, :, 2]
+    return float(((r > 150) & (r - g > 60) & (r - b > 60)).mean())
+
+
+def normalize_background(rgb):
+    """影・背景むら（スマホ撮影・綴じ目）を弱める。区画ごとの明るさの最大を背景とみなして割る。
+
+    背景のばらつきが小さいページ（ふつうのスキャン）では何もしない。白黒の二値化はしない。
+    """
+    import numpy as np
+    h, w = rgb.shape[:2]
+    bs = SHADOW_BLOCK
+    gh, gw = max(1, h // bs), max(1, w // bs)
+    gray = rgb.mean(axis=2)
+    blocks = gray[:gh * bs, :gw * bs].reshape(gh, bs, gw, bs).max(axis=(1, 3))
+    if blocks.std() <= SHADOW_STD:
+        return rgb
+    ys = np.minimum(np.arange(h) // bs, gh - 1)
+    xs = np.minimum(np.arange(w) // bs, gw - 1)
+    bg = np.maximum(blocks[ys][:, xs], 1.0)
+    out = rgb.astype(np.float32) * (255.0 / bg)[:, :, None]
+    return np.clip(out, 0, 255).astype(np.uint8)
 
 
 def _components(mask):
@@ -236,53 +389,186 @@ def _render(page, clip, zoom, rotate=0):
     return arr.reshape(pix.height, pix.width, 3)
 
 
-def read_page(page, top_ratio: float = 1.0, model_dir: Path | None = None) -> list[OcrLine]:
-    """ページ（pymupdf.Page）の上から top_ratio の範囲を読み、行の一覧を返す。
+def _render_full(page, clip, zoom, angle=0.0):
+    """clip を zoom 倍・angle 度回して描く。(画像, 画素→ページ座標の行列) を返す。"""
+    import numpy as np
+    mat = pymupdf.Matrix(zoom, zoom).prerotate(angle)
+    pix = page.get_pixmap(matrix=mat, clip=clip, colorspace=pymupdf.csRGB, alpha=False)
+    arr = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.stride)[:, :pix.width * 3]
+    return arr.reshape(pix.height, pix.width, 3).copy(), (pix.x, pix.y)
+
+
+def read_page(page, top_ratio: float = 1.0, model_dir: Path | None = None,
+              y_range: tuple[float, float] | None = None, params: OcrParams | None = None,
+              fix_orientation: bool = True) -> list[OcrLine]:
+    """ページ（pymupdf.Page）の上下の範囲（y_range。既定は上から top_ratio）を読み、行の一覧を返す。
 
     座標はページの見た目（回転を反映した page.rect）のポイント。モデルがなければ RuntimeError。
+    前処理（どれも画像はメモリの上だけで扱い、元のPDFは変えない）:
+      - 影・背景むらがあれば明るさをそろえる
+      - 文字が小さければ解像度を上げて読み直す
+      - 1〜10度の傾きは、回して描き直してから読む
+      - 縦長の行ばかり・確信度が低すぎるときは、90・180・270度回して読み、良い向きを採る
+      - 自信の低い行は、赤い印影を消した画像でも読み直す
+    傾き・向きを直したときの座標は、直した向きでの位置をページの大きさに合わせたもの。
     """
     if not available(model_dir):
         raise RuntimeError("OCRのモデルが見つかりません。")
     eng = _engine_for(model_dir)
-    top_ratio = min(max(float(top_ratio), 0.05), 1.0)
+    params = params or OcrParams()
+    if y_range is None:
+        y_range = (0.0, min(max(float(top_ratio), 0.05), 1.0))
+    y0r, y1r = max(0.0, y_range[0]), min(1.0, y_range[1])
+    if y1r - y0r < 0.05:
+        y1r = min(1.0, y0r + 0.05)
     vis = page.rect
-    clip_vis = pymupdf.Rect(vis.x0, vis.y0, vis.x1, vis.y0 + vis.height * top_ratio)
-    zoom = DET_DPI / 72
-    longest = max(clip_vis.width, clip_vis.height) * zoom
-    if longest > DET_MAX_SIDE:
-        zoom *= DET_MAX_SIDE / longest
-    # get_pixmap の clip は見た目（回転後の page.rect）の座標で指定する（回転したページで確かめた）
-    img = _render(page, clip_vis, zoom)
-    boxes = eng.detect(img)
+    clip = pymupdf.Rect(vis.x0, vis.y0 + vis.height * y0r, vis.x1, vis.y0 + vis.height * y1r)
+
+    def zoom_for(dpi, max_side):
+        z = dpi / 72
+        longest = max(clip.width, clip.height) * z
+        return z * (max_side / longest) if longest > max_side else z
+
+    zoom = zoom_for(params.dpi, params.max_side)
+    img, _ = _render_full(page, clip, zoom)
+    img = normalize_background(img)
+    boxes, skew = eng.detect(img, params, want_skew=True)
+    if boxes:
+        heights = sorted(b[3] - b[1] for b in boxes if (b[2] - b[0]) > (b[3] - b[1]))
+        if heights and heights[len(heights) // 2] < SMALL_TEXT_PX and params.dpi < HIGH_DPI:
+            zoom = zoom_for(HIGH_DPI, HIGH_MAX_SIDE)     # 小さい文字：解像度を上げて読み直す
+            img, _ = _render_full(page, clip, zoom)
+            img = normalize_background(img)
+            boxes, skew = eng.detect(img, params, want_skew=True)
     if not boxes:
         return []
+
+    angle = skew if SKEW_MIN_DEG <= abs(skew) <= SKEW_MAX_DEG else 0.0
+    if angle == 0.0 and len(boxes) < 8:
+        proj = projection_skew(img)       # 傾いた行がつながって箱が少ない：濃さの分布から推す
+        angle = proj if SKEW_MIN_DEG <= abs(proj) <= SKEW_MAX_DEG else 0.0
+    lines = _read_at(page, clip, eng, params, zoom, angle, boxes if angle == 0 else None, img)
+    if not fix_orientation:
+        return lines
+    n_vert = sum(1 for ln in lines if ln.vertical)
+    n_hor = len(lines) - n_vert
+    head = [ln.confidence for ln in lines if not ln.vertical][:10]
+    tries = []
+    if len(lines) >= 3 and n_vert >= 2 * max(n_hor, 1):
+        tries = [90, 270]
+    elif head and sum(head) / len(head) < FLIP_TRY_CONFIDENCE:
+        tries = [180]
+    best, best_score = lines, _quality(lines)
+    for rot in tries:
+        cand = _read_at(page, clip, eng, params, zoom, float(rot), None, None)
+        q = _quality(cand)
+        if q > best_score:
+            best, best_score = cand, q
+    return best
+
+
+def _quality(lines: list[OcrLine]) -> float:
+    hor = [ln for ln in lines if not ln.vertical]
+    if not hor:
+        return 0.0
+    return sum(ln.confidence for ln in hor) / len(hor) * min(1.0, len(hor) / 5)
+
+
+def _read_at(page, clip, eng, params, zoom, angle, boxes, img) -> list[OcrLine]:
+    """angle 度回した向きで読む。angle が0なら、各行をPDFから高さ48で描き直して読む（今までどおり）。"""
+    np = eng.np
+    if angle == 0:
+        if boxes is None:
+            img, _ = _render_full(page, clip, zoom)
+            img = normalize_background(img)
+            boxes = eng.detect(img, params)
+        crops, metas = [], []
+        for x0, y0, x1, y1, _score in boxes:
+            r_vis = pymupdf.Rect(clip.x0 + x0 / zoom, clip.y0 + y0 / zoom,
+                                 clip.x0 + x1 / zoom, clip.y0 + y1 / zoom)
+            sub = img[int(y0):int(y1) + 1, int(x0):int(x1) + 1]
+            if red_fraction(sub) >= 0.5:
+                continue                     # 印影だけの箱
+            vertical = r_vis.height >= r_vis.width * VERTICAL_RATIO and r_vis.height > 20
+            # 縦長の行は90度回して横書きとして読む。向きが分からないので両方向で読み、良い方を使う
+            for rot in ((90, 270) if vertical else (0,)):
+                crops.append(_rec_crop(page, r_vis, vertical, rot))
+                metas.append((tuple(r_vis), vertical))
+        return _recognize_lines(eng, crops, metas)
+
+    # 回して描いた画像から切り出す（スキャン画像のページ。認識用に検出の2倍の細かさで描く）
+    rzoom = min(zoom * 2, 4000 / max(clip.width, clip.height))
+    big, _ = _render_full(page, clip, rzoom, angle)
+    big = normalize_background(big)
+    f = zoom / rzoom
+    small = big[::max(1, round(1 / f)), ::max(1, round(1 / f))] if f < 1 else big
+    sf = small.shape[1] / big.shape[1]
+    boxes = eng.detect(small, params)
+    H, W = big.shape[:2]
     crops, metas = [], []
     for x0, y0, x1, y1, _score in boxes:
-        r_vis = pymupdf.Rect(clip_vis.x0 + x0 / zoom, clip_vis.y0 + y0 / zoom,
-                             clip_vis.x0 + x1 / zoom, clip_vis.y0 + y1 / zoom)
-        vertical = r_vis.height >= r_vis.width * VERTICAL_RATIO and r_vis.height > 20
-        # 縦長の行は90度回して横書きとして読む。向きが分からないので両方向で読み、良い方を使う
-        # （読めても縦書きは確信度が低い扱いにする）
+        bx0, by0, bx1, by1 = (int(x0 / sf), int(y0 / sf), int(x1 / sf) + 1, int(y1 / sf) + 1)
+        sub = big[max(0, by0):min(H, by1), max(0, bx0):min(W, bx1)]
+        if sub.size == 0 or red_fraction(sub) >= 0.5:
+            continue
+        # 直した向きでの位置を、ページの大きさに合わせる
+        rect = (clip.x0 + bx0 / W * clip.width, clip.y0 + by0 / H * clip.height,
+                clip.x0 + bx1 / W * clip.width, clip.y0 + by1 / H * clip.height)
+        vertical = (by1 - by0) >= (bx1 - bx0) * VERTICAL_RATIO and (by1 - by0) > 20 / f
         for rot in ((90, 270) if vertical else (0,)):
-            crops.append(_rec_crop(page, r_vis, vertical, rot))
-            metas.append((len(boxes), r_vis, vertical))
+            crops.append(_resize_h(np.rot90(sub, k=rot // 90) if rot else sub))
+            metas.append((rect, vertical))
+    return _recognize_lines(eng, crops, metas)
+
+
+def _recognize_lines(eng, crops, metas) -> list[OcrLine]:
+    if not crops:
+        return []
     results = eng.recognize(crops)
-    best: dict[tuple, tuple[str, float, bool]] = {}
+    # 自信の低い行は、赤い印影を消した切り出しでも読み直し、確信度の高い方を採る
+    retry = [i for i, r in enumerate(results) if r[1] < RETRY_CONFIDENCE and red_fraction(crops[i]) > 0.005]
+    if retry:
+        again = eng.recognize([drop_red(crops[i]) for i in retry])
+        for i, r in zip(retry, again):
+            if r[0] and r[1] > results[i][1]:
+                results[i] = r
+    best: dict[tuple, tuple] = {}
     order: list[tuple] = []
-    for (_n, r_vis, vertical), (text, conf) in zip(metas, results):
-        key = tuple(r_vis)
+    for (key, vertical), (text, conf, low) in zip(metas, results):
         if key not in best:
             order.append(key)
         if key not in best or conf > best[key][1]:
-            best[key] = (text, conf, vertical)
+            best[key] = (text, conf, vertical, low)
     lines = []
     for key in order:
-        text, conf, vertical = best[key]
+        text, conf, vertical, low = best[key]
         if not text:
             continue
         lines.append(OcrLine(text=text, confidence=round(conf, 3), rect=key, vertical=vertical,
-                             low_confidence=vertical or conf < LOW_CONFIDENCE))
+                             low_confidence=vertical or conf < LOW_CONFIDENCE or low < LOW_CHAR_CONFIDENCE,
+                             min_char_conf=round(low, 3)))
     return lines
+
+
+def _resize_h(crop):
+    """切り出しを高さ REC_HEIGHT に縮める・伸ばす（線形補間。横幅は REC_MAX_WIDTH まで）。"""
+    import numpy as np
+    h, w = crop.shape[:2]
+    if h == 0 or w == 0:
+        return np.full((REC_HEIGHT, 8, 3), 255, dtype=np.uint8)
+    nw = max(8, min(REC_MAX_WIDTH, int(round(w * REC_HEIGHT / h))))
+    ys = np.linspace(0, h - 1, REC_HEIGHT)
+    xs = np.linspace(0, w - 1, nw)
+    y0 = np.floor(ys).astype(int)
+    x0 = np.floor(xs).astype(int)
+    y1 = np.minimum(y0 + 1, h - 1)
+    x1 = np.minimum(x0 + 1, w - 1)
+    wy = (ys - y0)[:, None, None]
+    wx = (xs - x0)[None, :, None]
+    c = crop.astype(np.float32)
+    top = c[y0][:, x0] * (1 - wx) + c[y0][:, x1] * wx
+    bot = c[y1][:, x0] * (1 - wx) + c[y1][:, x1] * wx
+    return np.clip(top * (1 - wy) + bot * wy, 0, 255).astype(np.uint8)
 
 
 def _rec_crop(page, r_vis, vertical: bool, rot: int):

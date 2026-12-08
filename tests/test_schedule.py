@@ -73,12 +73,14 @@ def test_validate_extraction_accepts_json_and_fence():
     raw = '```json\n{"title":"請求書","author":"株式会社A","date":"2024年3月15日","purpose":"請求金額の存在","extra":1}\n```'
     assert sc.validate_extraction(raw) == {
         "title": "請求書", "author": "株式会社A", "date": "2024年3月15日", "purpose": "請求金額の存在",
+        "addressee": "", "amount": "", "kind": "",
     }
 
 
 def test_validate_extraction_fills_missing_and_cleans():
     out = sc.validate_extraction({"title": "契約\n書\x00", "author": None})
-    assert out == {"title": "契約 書", "author": "", "date": "", "purpose": ""}
+    assert out == {"title": "契約 書", "author": "", "date": "", "purpose": "", "addressee": "", "amount": "",
+                   "kind": ""}
 
 
 @pytest.mark.parametrize("raw", [
@@ -137,3 +139,28 @@ def test_control_chars_cleaned_and_long_cell_named(tmp_path):
     long = S.EvidenceItem(path="b.pdf", evidence_number="甲002", purpose="あ" * (S.CELL_MAX + 1))
     problems = S.check_items([it, long])
     assert problems == [f"2行目（甲002）の立証趣旨が長すぎます（{S.CELL_MAX}文字まで）。"]
+
+
+def test_form_goes_after_title_in_new_style():
+    """原本・写しを選んだ行だけ標目に続けて書く。選ばない行は電磁的記録（A10の注記）。"""
+    import io
+    import openpyxl
+    from ltl_prep.core import schedule as S
+    items = [S.EvidenceItem(path="a.pdf", evidence_number="甲001", title="売買契約書", form="原本"),
+             S.EvidenceItem(path="b.pdf", evidence_number="甲002", title="領収書")]
+    ws = openpyxl.load_workbook(io.BytesIO(S.build_schedule_xlsx(items))).active
+    assert ws["B12"].value == "売買契約書原本" and ws["B13"].value == "領収書"
+    assert "電磁的記録" in ws["A10"].value
+
+
+def test_old_style_has_form_column_and_no_note():
+    import io
+    import openpyxl
+    from ltl_prep.core import schedule as S
+    items = [S.EvidenceItem(path="a.pdf", evidence_number="甲001", title="売買契約書", form="写し",
+                            date="R6.3.15", author="株式会社山田商事", purpose="売買契約の成立", remark="紙を電子化")]
+    ws = openpyxl.load_workbook(io.BytesIO(S.build_schedule_xlsx(items, old_style=True))).active
+    assert ws["A10"].value is None
+    assert [ws.cell(12, c).value for c in range(1, 8)] == \
+        ["甲001", "売買契約書", "写し", "R6.3.15", "株式会社山田商事", "売買契約の成立", "紙を電子化"]
+    assert "写しの別" in ws["C11"].value

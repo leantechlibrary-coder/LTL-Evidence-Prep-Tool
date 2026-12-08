@@ -91,3 +91,22 @@ def test_ocr_makes_no_network_connection(monkeypatch):
     ocr._engine = None   # 読み込み直して、モデルの読み込みも含めて確かめる
     ocr.read_page(_image_page(doc, [((72, 80), "通知書", 20)]), top_ratio=0.3)
     assert calls == []
+
+
+def test_projection_skew_straightens_tilted_scan():
+    """傾いた行がつながるスキャンでも、濃さの分布から傾きを推し、その角度で描き直すとまっすぐになる。"""
+    src = pymupdf.open()
+    p = src.new_page(width=400, height=500)
+    for i in range(12):
+        p.draw_rect(pymupdf.Rect(40, 60 + i * 30, 360, 72 + i * 30), color=(0, 0, 0), fill=(0, 0, 0))
+    pix = p.get_pixmap(matrix=pymupdf.Matrix(2, 2).prerotate(4))
+    scan = pymupdf.open()
+    sp = scan.new_page(width=pix.width / 2, height=pix.height / 2)
+    sp.insert_image(sp.rect, pixmap=pix)
+    img, _ = ocr._render_full(sp, sp.rect, 2)
+    a = ocr.projection_skew(img)
+    assert 3 <= abs(a) <= 5
+    fixed, _ = ocr._render_full(sp, sp.rect, 2, a)
+    assert abs(ocr.projection_skew(fixed)) <= 0.5
+    straight, _ = ocr._render_full(p, p.rect, 2)
+    assert abs(ocr.projection_skew(straight)) <= 0.25

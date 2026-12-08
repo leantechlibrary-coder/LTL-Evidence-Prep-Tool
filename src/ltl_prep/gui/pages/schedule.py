@@ -17,8 +17,8 @@ from pathlib import Path
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QBrush, QColor, QImage, QPixmap
 from PyQt6.QtWidgets import (
-    QAbstractItemView, QDialog, QDialogButtonBox, QHBoxLayout, QHeaderView, QLabel,
-    QListWidget, QListWidgetItem, QMessageBox, QPushButton, QTableWidget,
+    QAbstractItemView, QComboBox, QDialog, QDialogButtonBox, QHBoxLayout, QHeaderView, QLabel,
+    QListWidget, QListWidgetItem, QMessageBox, QPushButton, QStyledItemDelegate, QTableWidget,
     QTableWidgetItem, QVBoxLayout,
 )
 
@@ -37,6 +37,7 @@ OUTPUT_SUFFIX = "_証拠説明書"
 COLUMNS = (
     ("evidence_number", "号証", False),
     ("title", "標目", True),
+    ("form", "原本・写し", True),
     ("date", "作成年月日", True),
     ("author", "作成者", True),
     ("purpose", "立証趣旨", True),
@@ -58,10 +59,32 @@ LOCAL_READ_TIP = ("PCの中だけで読むため、あくまで下書きです�
 LOCAL_DONE_NOTE = "OCRの下書きです。PDFと見比べて仕上げてください。"
 
 
+FORM_TIP = ("空のまま（既定）なら、電磁的記録として出す扱いになります（新法の書式）。"
+            "紙の原本を出す・写ししかないときだけ「原本」「写し」を選ぶと、標目に続けて書きます。")
+
+
+class FormDelegate(QStyledItemDelegate):
+    """「原本・写し」の欄は選ぶだけ（空・原本・写し）。"""
+
+    def createEditor(self, parent, option, index):  # noqa: N802
+        box = QComboBox(parent)
+        for f in schedule.FORMS:
+            box.addItem(f or "（なし）", f)
+        return box
+
+    def setEditorData(self, editor, index):  # noqa: N802
+        i = editor.findData(index.data() or "")
+        editor.setCurrentIndex(max(i, 0))
+
+    def setModelData(self, editor, model, index):  # noqa: N802
+        model.setData(index, editor.currentData())
+
+
 class SendConfirmDialog(QDialog):
     """AIに送る前の確認。送り先・モデル・送るファイルの一覧と、選んだファイルの1ページ目を見せる。"""
 
-    def __init__(self, parent, provider: str, model: str, rows: list[tuple[str, str]]):
+    def __init__(self, parent, provider: str, model: str, rows: list[tuple[str, str]],
+                 with_ocr_text: bool = False):
         super().__init__(parent)
         self.setWindowTitle("AIに送る内容の確認")
         self.resize(760, 520)
@@ -72,6 +95,9 @@ class SendConfirmDialog(QDialog):
             head = f"このPCの {app}（{model}）で、次の{len(rows)}件の1ページ目を読み取ります。PCの外には送りません。"
         else:
             head = f"{name}（{model}）に、次の{len(rows)}件の1ページ目の画像を送ります。2ページ目以降は送りません。"
+        if with_ocr_text:
+            head += ("\nこのPCで読み取った1ページ目の文字（最大2,000文字）も添えます"
+                     + ("。" if providers.is_local(provider) else "（設定で選んだため）。"))
         lay.addWidget(NoteBox(head))
 
         mid = QHBoxLayout()
@@ -162,8 +188,10 @@ class SchedulePage(Page):
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setWordWrap(True)
         hh = self.table.horizontalHeader()
-        for i, w in enumerate((80, 170, 95, 130, 240, 110, 110)):
+        for i, w in enumerate((80, 170, 80, 95, 130, 240, 110, 110)):
             self.table.setColumnWidth(i, w)
+        self.table.setItemDelegateForColumn(COL["form"], FormDelegate(self.table))
+        self.table.horizontalHeaderItem(COL["form"]).setToolTip(FORM_TIP)
         hh.setSectionResizeMode(COL["purpose"], QHeaderView.ResizeMode.Stretch)
         hh.setMinimumSectionSize(60)
         self.table.itemChanged.connect(self._on_item_changed)
@@ -297,7 +325,7 @@ class SchedulePage(Page):
     def _append_row(self, it: schedule.EvidenceItem) -> None:
         r = self.table.rowCount()
         self.table.insertRow(r)
-        values = {"evidence_number": it.evidence_number, "title": it.title, "date": it.date,
+        values = {"evidence_number": it.evidence_number, "title": it.title, "form": it.form, "date": it.date,
                   "author": it.author, "purpose": it.purpose, "remark": it.remark,
                   "file": Path(it.path).name}
         for key, _h, editable in COLUMNS:
@@ -362,6 +390,7 @@ class SchedulePage(Page):
                 author=clean(self.cell(r, "author")),
                 purpose=clean(self.cell(r, "purpose")),
                 remark=clean(self.cell(r, "remark")),
+                form=self.cell(r, "form") if self.cell(r, "form") in schedule.FORMS else "",
             ))
         return out
 
@@ -411,7 +440,8 @@ class SchedulePage(Page):
             self.show_error(f"{providers.DISPLAY_NAMES[p]} のAPIキーが設定されていません。「設定」画面で設定してください。")
             return
         listing = [(self.cell(r, "evidence_number"), self.row_path(r)) for r in rows]
-        dlg = SendConfirmDialog(self, p, model, listing)
+        with_text = batch.wants_ocr_text(p, self.settings.ocr_text_to_cloud)
+        dlg = SendConfirmDialog(self, p, model, listing, with_ocr_text=with_text)
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return
         self.start_ai(rows, p, model, key)
@@ -420,8 +450,10 @@ class SchedulePage(Page):
         """確認を経たあとの送信（テストからも呼ぶ）。"""
         self._cancel.clear()
         paths = [self.row_path(r) for r in rows]
+        cloud_text = self.settings.ocr_text_to_cloud if self.settings is not None else False
         job = Job(batch.read_fields, paths, provider, model, key,
-                  should_stop=self._cancel.is_set, with_progress=True)
+                  should_stop=self._cancel.is_set, with_progress=True,
+                  with_ocr_text=batch.wants_ocr_text(provider, cloud_text))
         self._ai_rows = rows
         started = self.start_job(job, self._ai_done)
         if started:
@@ -445,6 +477,14 @@ class SchedulePage(Page):
             if item.fields:
                 for k in AI_KEYS:
                     self.set_cell(r, k, item.fields.get(k, ""))
+                if self.settings is None or self.settings.paper_remark:
+                    d = schedule_local.Draft(scanned=item.scanned)
+                    if item.scanned:
+                        d.remark = schedule_local.PAPER_SCAN_REMARK
+                        d.notes["remark"] = "紙をスキャンしたPDFと判断し、「紙を電子化」を入れました。"
+                    elif item.scanned is False:
+                        d.notes["remark"] = "もともとデータの書類と判断し、「紙を電子化」を入れていません。"
+                    self._fill_remark(r, d)
                 if self.cell(r, "remark").startswith(FAIL_PREFIX):
                     self.set_cell(r, "remark", "")
                 ok += 1
@@ -481,7 +521,9 @@ class SchedulePage(Page):
     def start_local(self, rows: list[int]) -> bool:
         self._cancel.clear()
         paths = [self.row_path(r) for r in rows]
-        job = Job(schedule_local.draft_many, paths, should_stop=self._cancel.is_set, with_progress=True)
+        paper = self.settings.paper_remark if self.settings is not None else True
+        job = Job(schedule_local.draft_many, paths, should_stop=self._cancel.is_set, with_progress=True,
+                  paper_remark=paper)
         self._ai_rows = rows
         started = self.start_job(job, self._local_done)
         if started:
@@ -508,8 +550,9 @@ class SchedulePage(Page):
                         self.set_cell(r, "remark", f"{FAIL_PREFIX}（{res.error}）")
                     failed += 1
                     continue
+                self._fill_remark(r, res.draft)
                 for k, v in res.draft.fields().items():
-                    if not v or self.cell(r, k).strip():
+                    if k == "remark" or not v or self.cell(r, k).strip():
                         continue   # 分からない欄・入力済みの欄はそのまま
                     self.set_cell(r, k, v)
                     filled += 1
@@ -530,6 +573,27 @@ class SchedulePage(Page):
         self.status_message.emit(msg)
         self._update_ai_button()
 
+    def _fill_remark(self, r: int, draft) -> None:
+        """備考に「紙を電子化」「R6.3頃作成」を足す（号証の重複の注意など、今ある文は消さない）。"""
+        item = self.table.item(r, COL["remark"])
+        cur = self.cell(r, "remark").strip()
+        if cur.startswith(FAIL_PREFIX):
+            cur = ""
+        parts = [p for p in cur.split("、") if p] if cur else []
+        for p in (draft.remark.split("、") if draft.remark else []):
+            if p and p not in parts:
+                parts.append(p)
+        new = "、".join(parts)
+        if new != self.cell(r, "remark"):
+            self.set_cell(r, "remark", new)
+        note = draft.notes.get("remark", "")
+        if note and draft.scanned is False:
+            # もともとデータの書類と判断して入れなかった：人に確かめてもらう
+            self._mark_guess(item)
+            item.setToolTip(note)
+        elif note:
+            item.setToolTip(note)
+
     # --- 書き出し ---
     def can_run(self) -> bool:
         return hasattr(self, "table") and self.table.rowCount() > 0 and bool(self._loaded_folder)
@@ -543,15 +607,40 @@ class SchedulePage(Page):
             self.show_error("書き出せません。次の行を直してください。\n"
                             + "\n".join(problems[:10]) + more)
             return
+        n_guess, n_empty = self.count_unchecked()
+        if (n_guess or n_empty) and not self.confirm_write(n_guess, n_empty):
+            return
+        old_style = self.settings.old_style if self.settings is not None else False
 
         def write():
-            data = schedule.build_schedule_xlsx(items)   # 中身を作り終えてから出力フォルダを作る
+            data = schedule.build_schedule_xlsx(items, old_style=old_style)   # 中身を作り終えてから出力フォルダを作る
             out_dir = safepath.make_output_dir(folder, OUTPUT_SUFFIX, safepath.STEP_SCHEDULE)
             dest = safepath.safe_output_path(out_dir, schedule.OUTPUT_NAME)
             with safepath.open_new(dest) as f:
                 f.write(data)
             return dest
         self.start_job(Job(write), self._written)
+
+    def count_unchecked(self) -> tuple[int, int]:
+        """(黄色のままの欄, 空の欄) の数。空は標目・作成年月日・作成者・立証趣旨だけ数える。"""
+        guess = empty = 0
+        for r in range(self.table.rowCount()):
+            for k in (*AI_KEYS, "remark"):
+                it = self.table.item(r, COL[k])
+                if it is not None and it.data(ROLE_GUESS):
+                    guess += 1
+            empty += sum(1 for k in AI_KEYS if not self.cell(r, k).strip())
+        return guess, empty
+
+    def confirm_write(self, n_guess: int, n_empty: int) -> bool:
+        """書き出す前の確認（止めはしない）。"""
+        parts = []
+        if n_guess:
+            parts.append(f"確かめていない黄色の欄が{n_guess}")
+        if n_empty:
+            parts.append(f"空の欄が{n_empty}")
+        ans = QMessageBox.question(self, "証拠説明書", "、".join(parts) + "あります。このまま書き出しますか？")
+        return ans == QMessageBox.StandardButton.Yes
 
     def _written(self, dest) -> None:
         self._dirty = False

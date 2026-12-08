@@ -957,7 +957,7 @@ def test_schedule_local_fills_empty_cells_and_marks_unsure(app, win, tmp_path, m
     assert page.read_button.isEnabled()
     page.set_cell(1, "author", "手で入れた作成者")
 
-    def fake_many(paths, progress=None, should_stop=lambda: False):
+    def fake_many(paths, progress=None, should_stop=lambda: False, paper_remark=True):
         d0 = sl.Draft("領収書", "2024年3月15日", "株式会社山田商事", "支払の事実", sure={"title", "purpose"})
         d1 = sl.Draft("請求書", "", "株式会社東西物産", "請求の事実", sure={"title", "author", "purpose"})
         return [sl.DraftResult(paths[0], d0), sl.DraftResult(paths[1], d1),
@@ -1390,3 +1390,40 @@ def test_excepthook_keeps_app_running(app, monkeypatch):
     except ValueError as e:
         app_mod._excepthook(type(e), e, e.__traceback__)
     assert shown and "ValueError" in shown[0]
+
+
+
+def test_schedule_local_adds_paper_remark_and_keeps_notes(app, win, tmp_path, monkeypatch):
+    """「紙を電子化」は備考に足す（号証の重複の注意は消さない）。データの書類は備考を黄色に（OCR改善）。"""
+    from PyQt6.QtCore import Qt
+    from ltl_prep.core import schedule_local as sl
+    page = win.pages["schedule"]
+    page.accept_input(str(_numbered_folder(tmp_path)))
+    page.set_cell(0, "remark", "同じ号証のPDFが複数あります（要確認）")
+
+    def fake_many(paths, progress=None, should_stop=lambda: False, paper_remark=True):
+        d0 = sl.Draft("領収書", remark="紙を電子化、R6.3頃作成", scanned=True)
+        d1 = sl.Draft("請求書", scanned=False, notes={"remark": "もともとデータの書類と判断し"})
+        return [sl.DraftResult(paths[0], d0), sl.DraftResult(paths[1], d1)]
+    monkeypatch.setattr(sl, "draft_many", fake_many)
+    assert page.start_local([0, 1])
+    _wait_idle(app, win.runner)
+    assert page.cell(0, "remark") == "同じ号証のPDFが複数あります（要確認）、紙を電子化、R6.3頃作成"
+    assert page.cell(1, "remark") == ""
+    assert page.table.item(1, 6).data(Qt.ItemDataRole.UserRole + 2)   # 備考が黄色
+
+
+def test_schedule_form_column_and_confirm(app, win, tmp_path, monkeypatch):
+    """原本・写しの欄の値が書き出しに入る。黄色・空の欄があれば書き出す前に聞く（OCR改善）。"""
+    page = win.pages["schedule"]
+    page.accept_input(str(_numbered_folder(tmp_path, ("甲001.pdf",))))
+    page.set_cell(0, "title", "売買契約書")
+    page.set_cell(0, "form", "原本")
+    items = page.items()
+    assert items[0].form == "原本"
+    asked = []
+    monkeypatch.setattr(page, "confirm_write", lambda g, e: asked.append((g, e)) or False)
+    page.run()
+    assert asked == [(0, 3)]
+    page.set_cell(0, "form", "でたらめ")
+    assert page.items()[0].form == ""

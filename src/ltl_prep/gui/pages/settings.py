@@ -159,8 +159,34 @@ class SettingsPage(Page):
         self.key_note = sub_label()
         key_box.addWidget(self.key_note)
         g.addLayout(key_box, 4, 1)
+        self.ocr_text_cloud = QCheckBox("このPCで読み取った文字も、クラウドのAIに添える")
+        self.ocr_text_cloud.setToolTip("オンにすると、画像と一緒に1ページ目の文字（最大2,000文字）も送ります。"
+                                       "このPCの中のAI（LM Studio・Ollama）には、いつも添えます。")
+        self.ocr_text_cloud.setChecked(self.settings.ocr_text_to_cloud)
+        self.ocr_text_cloud.toggled.connect(self._on_ocr_text_cloud)
+        g.addWidget(self.ocr_text_cloud, 5, 1)
         g.setColumnStretch(1, 1)
         self.body.addWidget(box)
+
+        form_box = QFrame()
+        form_box.setObjectName("panel")
+        fl = QVBoxLayout(form_box)
+        fl.setContentsMargins(14, 12, 14, 12)
+        fl.addWidget(QLabel("証拠説明書の書き方"))
+        self.paper_remark = QCheckBox("紙をスキャンしたPDFの備考に「紙を電子化」と入れる")
+        self.paper_remark.setToolTip("最高裁の記載例どおり。もともとデータの書類（電子契約・システムが出した請求書など）"
+                                     "には入れず、備考を黄色にして知らせます。")
+        self.paper_remark.setChecked(self.settings.paper_remark)
+        self.paper_remark.toggled.connect(lambda on: setattr(self.settings, "paper_remark", on))
+        fl.addWidget(self.paper_remark)
+        self.old_style = QCheckBox("旧法の書式で書き出す（2026年5月20日以前に提起した事件）")
+        self.old_style.setToolTip("「原本・写しの別」の列を書き、電磁的記録の注記を入れません。")
+        self.old_style.setChecked(self.settings.old_style)
+        self.old_style.toggled.connect(lambda on: setattr(self.settings, "old_style", on))
+        fl.addWidget(self.old_style)
+        fl.addWidget(sub_label("新法の書式（既定）では、表の「原本・写し」が空の行は電磁的記録として出す扱いになります。"
+                               "紙の原本を出すときなどだけ「原本」「写し」を選んでください。"))
+        self.body.addWidget(form_box)
 
         self.settings_error = error_label()
         self.settings_error.hide()
@@ -178,6 +204,10 @@ class SettingsPage(Page):
     def showEvent(self, e):  # noqa: N802 — 開くたびにキーの状態を出し直す（期限の残り時間など）
         self._show_key_status()
         super().showEvent(e)
+
+    def _on_ocr_text_cloud(self, on: bool) -> None:
+        self.settings.ocr_text_to_cloud = on
+        self.changed.emit()
 
     # --- 表示 ---
     def read_mode(self) -> str:
@@ -221,6 +251,8 @@ class SettingsPage(Page):
         self.model_combo.setCurrentText(current)
         is_local = providers.is_local(p)
         self.ollama_search.setVisible(is_local)
+        if hasattr(self, "ocr_text_cloud"):
+            self.ocr_text_cloud.setVisible(not is_local)
         if is_local:
             self.model_note.setText("Gemma 系・Qwen 系の画像対応モデルだけ使えます。「このPCのモデルを調べる」で一覧を出せます。"
                 "画像を読むには、モデルの画像用の部品（mmproj）も入っている必要があります。")
