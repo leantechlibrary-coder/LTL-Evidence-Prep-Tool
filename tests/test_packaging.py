@@ -49,6 +49,19 @@ def test_manifest_version_is_left_for_build_script():
     assert ident.get("ProcessorArchitecture") == "x64"
 
 
+def test_manifest_continues_evidence_marker_listing():
+    """Store の既存の出品「証拠番号付与ツール」の更新として出す（2026-12-08 決定）。
+
+    購入済みの人に更新として届くには、版が番号付与ツール（1.x）より上で、
+    Application Id が番号付与ツールと同じ "App" である必要がある。
+    """
+    import ltl_prep
+    major = int(ltl_prep.__version__.split(".")[0])
+    assert major >= 2
+    app = _manifest().find("f:Applications/f:Application", NS)
+    assert app.get("Id") == "App"
+
+
 def test_manifest_capabilities_are_minimal():
     caps = list(_manifest().find("f:Capabilities", NS))
     assert [(c.tag, c.get("Name")) for c in caps] == [(f"{{{NS['rescap']}}}Capability", "runFullTrust")]

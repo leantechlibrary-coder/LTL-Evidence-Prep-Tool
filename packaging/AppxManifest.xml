@@ -2,9 +2,14 @@
 <!--
   LTL 書証準備ツール — MSIX マニフェスト。
 
-  [TODO] Identity の Name と Publisher は Partner Center の「Product identity」の値に置き換える。
-  DisplayName も Partner Center で予約した名前と完全に一致させる（全角・半角・空白を含めて）。
+  この版は Store の既存の出品「証拠番号付与ツール」（Store ID 9PM38HPWFNGJ）の更新として出す
+  （購入済みの人に無料で届けるため。2026-12-08 決定）。そのため：
+  [TODO] Identity の Name と Publisher は、番号付与ツールの出品の Partner Center「Product identity」の
+         値に置き換える（新しい出品を作らない）。1文字でも違うと別のアプリになり、更新として届かない。
+  DisplayName は、同じ出品に追加で予約した名前と完全に一致させる（全角・半角・空白を含めて）。
+  Application Id は番号付与ツールと同じ "App" のまま変えない（スタートメニューのピン留め等を引き継ぐ）。
   Version は build.ps1 が ltl_prep.__version__ から書き込むので、ここは 0.0.0.0 のままにする。
+  番号付与ツールの版（1.x）より上である必要があるので、統合版は 2.0.0 から始める。
   能力（Capabilities）は runFullTrust だけ。実行エイリアス（appExecutionAlias）は付けない。
 -->
 <Package
