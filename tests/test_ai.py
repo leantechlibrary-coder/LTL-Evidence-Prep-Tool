@@ -430,3 +430,30 @@ def test_bedrock_region_and_profile(model, region, ok):
 def test_bedrock_region_mismatch_stops_before_sending():
     with pytest.raises(ValueError, match="リージョン"):
         P.build_request(P.BEDROCK, "jp.anthropic.claude-sonnet-4-5", make_short_key("us-east-1"), PNG)
+
+
+def test_local_model_list_is_capped():
+    """このPCのポートの相手が数千件を返しても、問い合わせは上限まで（レビュー M5）。"""
+    from ltl_prep.ai import providers as P
+    calls = []
+
+    def send(url, payload, headers, timeout, method="POST"):
+        calls.append(url)
+        if url.endswith("/api/tags"):
+            return {"models": [{"name": f"gemma3:{i}b"} for i in range(5000)]}
+        return {"capabilities": ["vision"]}
+    names = P.list_ollama_vision_models(send=send)
+    assert len(names) == P.MAX_LOCAL_MODELS and len(calls) == P.MAX_LOCAL_MODELS + 1
+
+
+def test_read_until_stops_at_deadline():
+    """少しずつ返して待たせ続ける相手には、全体の締め切りで止まる（レビュー M5）。"""
+    import time
+    from ltl_prep.ai import http as H
+
+    class Drip:
+        def read(self, n):
+            time.sleep(0.05)
+            return b"x"
+    with pytest.raises(TimeoutError):
+        H._read_until(Drip(), time.monotonic() + 0.2)

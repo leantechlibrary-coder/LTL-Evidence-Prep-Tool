@@ -226,6 +226,14 @@ class SchedulePage(Page):
     def _on_folder_changed(self, folder: str) -> None:
         if self._loading:
             return
+        if self._is_busy():
+            self.show_error("読み取りが終わってから、フォルダを替えてください。")
+            self._loading = True
+            try:
+                self.folder.set_path(self._loaded_folder) if self._loaded_folder else self.folder.clear()
+            finally:
+                self._loading = False
+            return
         if self._dirty and folder != self._loaded_folder:
             ans = QMessageBox.question(
                 self, "証拠説明書",
@@ -265,7 +273,22 @@ class SchedulePage(Page):
         self._update_ai_button()
         self.refresh()
 
+    def set_busy(self, busy: bool) -> None:
+        super().set_busy(busy)
+        # 読み取り中にフォルダを替えると、結果を返す先の行がなくなる（レビュー H4）
+        self.folder.setEnabled(not busy)
+
+    def _is_busy(self) -> bool:
+        return self.runner is not None and self.runner.busy
+
+    def _rows_by_path(self) -> dict[str, int]:
+        """今の表の、PDFのパス→行番号。結果は開始時の行番号ではなくパスで戻す。"""
+        return {self.row_path(r): r for r in range(self.table.rowCount())}
+
     def accept_input(self, folder: str, schedule_file: str = "") -> None:
+        if self._is_busy():
+            self.show_error("読み取りが終わってから、フォルダを替えてください。")
+            return
         if self.folder.path() and Path(folder) == Path(self.folder.path()):
             self._on_folder_changed(self.folder.path())
         else:
@@ -330,14 +353,15 @@ class SchedulePage(Page):
     def items(self) -> list[schedule.EvidenceItem]:
         out = []
         for r in range(self.table.rowCount()):
+            clean = schedule.clean_text
             out.append(schedule.EvidenceItem(
                 path=self.row_path(r),
-                evidence_number=self.cell(r, "evidence_number"),
-                title=self.cell(r, "title").strip(),
-                date=schedule.to_wareki(self.cell(r, "date").strip()),
-                author=self.cell(r, "author").strip(),
-                purpose=self.cell(r, "purpose").strip(),
-                remark=self.cell(r, "remark").strip(),
+                evidence_number=clean(self.cell(r, "evidence_number")),
+                title=clean(self.cell(r, "title")),
+                date=schedule.to_wareki(clean(self.cell(r, "date"))),
+                author=clean(self.cell(r, "author")),
+                purpose=clean(self.cell(r, "purpose")),
+                remark=clean(self.cell(r, "remark")),
             ))
         return out
 
@@ -411,7 +435,7 @@ class SchedulePage(Page):
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.DoubleClicked
                                    | QAbstractItemView.EditTrigger.EditKeyPressed
                                    | QAbstractItemView.EditTrigger.AnyKeyPressed)
-        by_path = {self.row_path(r): r for r in self._ai_rows}
+        by_path = self._rows_by_path()
         ok = failed = 0
         reasons = []   # 読み取れなかった詳しい理由（同じものは1回だけ）
         for item in res.items:
@@ -471,7 +495,7 @@ class SchedulePage(Page):
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.DoubleClicked
                                    | QAbstractItemView.EditTrigger.EditKeyPressed
                                    | QAbstractItemView.EditTrigger.AnyKeyPressed)
-        by_path = {self.row_path(r): r for r in self._ai_rows}
+        by_path = self._rows_by_path()
         filled = unsure = failed = 0
         self._filling = True
         try:
@@ -513,10 +537,20 @@ class SchedulePage(Page):
     def run(self) -> None:
         items = self.items()
         folder = self._loaded_folder
+        problems = schedule.check_items(items)
+        if problems:
+            more = f"\nほか{len(problems) - 10}件" if len(problems) > 10 else ""
+            self.show_error("書き出せません。次の行を直してください。\n"
+                            + "\n".join(problems[:10]) + more)
+            return
 
         def write():
+            data = schedule.build_schedule_xlsx(items)   # 中身を作り終えてから出力フォルダを作る
             out_dir = safepath.make_output_dir(folder, OUTPUT_SUFFIX, safepath.STEP_SCHEDULE)
-            return schedule.write_schedule_xlsx(items, out_dir)
+            dest = safepath.safe_output_path(out_dir, schedule.OUTPUT_NAME)
+            with safepath.open_new(dest) as f:
+                f.write(data)
+            return dest
         self.start_job(Job(write), self._written)
 
     def _written(self, dest) -> None:

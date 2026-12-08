@@ -226,3 +226,75 @@ def test_skipped_pdfs_are_in_kosho_order(tmp_path):
     plans = build_plan(str(tmp_path), [("甲99", "x")])
     skipped = [p.current_name for p in plans if p.status == STATUS_NOT_IN_TEMPLATE]
     assert skipped == ["甲001-1.pdf", "甲001-2.pdf", "甲002.pdf", "甲010.pdf", "乙001.pdf"]
+
+
+def test_same_kosho_twice_is_collision_not_silent(tmp_path):
+    """同じ号証と読めるPDFが2つ以上あれば、黙って1つを選ばずに重複にする（レビュー H3）。"""
+    for name in ("甲001.pdf", "甲1 旧版の契約書.pdf", "甲第1号証.pdf", "甲002.pdf"):
+        doc = pymupdf.open(); doc.new_page(); doc.save(str(tmp_path / name)); doc.close()
+    plans = rename.build_plan(str(tmp_path), [("甲1", "売買契約書"), ("甲2", "領収書")])
+    col = [p for p in plans if p.status == rename.STATUS_COLLISION]
+    assert len(col) == 1 and not col[0].will_output
+    assert "甲第1号証.pdf" in col[0].current_name and "甲001.pdf" in col[0].current_name
+    assert [p.new_name for p in plans if p.will_output] == ["甲002 領収書.pdf"]
+
+
+def test_same_kosho_without_record_lists_all_files(tmp_path):
+    for name in ("甲001.pdf", "甲第1号証.pdf"):
+        doc = pymupdf.open(); doc.new_page(); doc.save(str(tmp_path / name)); doc.close()
+    plans = rename.build_plan(str(tmp_path), [])
+    assert sorted(p.current_name for p in plans if p.status == rename.STATUS_NOT_IN_TEMPLATE) == \
+        ["甲001.pdf", "甲第1号証.pdf"]
+
+
+def test_huge_numbers_do_not_crash_or_explode(tmp_path):
+    """5000桁の号証・1億件の範囲で落ちない・固まらない（レビュー M1・M2）。"""
+    from ltl_prep.core.kosho import parse_cell, parse_kosho
+    assert parse_kosho("甲" + "1" * 5000) is None
+    assert parse_cell("甲" + "1" * 5000 + "\t契約書") is None
+    plans = rename.build_plan(str(tmp_path), [("甲2-1~30000000", "束"), ("甲3-5~2", "逆")])
+    assert [p.status for p in plans] == [rename.STATUS_NO_PDF, rename.STATUS_NO_PDF]
+    assert "広すぎる" in plans[0].current_name
+
+
+def test_date_after_hyphen_is_not_branch():
+    """「甲1-2023年…」の 2023、「甲3 の10月分…」の 10 を枝番と読まない（レビュー M7）。"""
+    from ltl_prep.core.kosho import parse_kosho
+    k = parse_kosho("甲1-2023年12月1日付契約書")
+    assert (k.number, k.branch) == (1, None)
+    k = parse_kosho("甲3 の10月分請求書")
+    assert (k.number, k.branch) == (3, None)
+    assert parse_kosho("甲003-2 領収書").branch == 2
+    assert parse_kosho("甲003-2.pdf").branch == 2
+    assert parse_kosho("甲第3号証の12").branch == 12
+
+
+def test_xlsx_with_huge_declared_range_reads_quickly(tmp_path):
+    """A1 と XFD1048576 にだけ値がある xlsx でもメモリを使い切らない（レビュー H5）。"""
+    import openpyxl
+    from ltl_prep.core import rename_input
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws["A1"] = "号証"; ws["B1"] = "標目"; ws["A2"] = "甲1"; ws["B2"] = "契約書"
+    ws["XFD1048576"] = "x"
+    path = tmp_path / "bomb.xlsx"
+    wb.save(path)
+    assert rename_input.read_records(str(path)) == [("甲1", "契約書")]
+
+
+def test_pdf_extras_and_strip_metadata(tmp_path):
+    """作成者などの情報・添付・注釈を知らせ、選べば作成者などの情報だけ消す（レビュー M8）。"""
+    src_dir = tmp_path / "src"; src_dir.mkdir()
+    doc = pymupdf.open(); p = doc.new_page()
+    p.add_text_annot((50, 50), "メモ")
+    doc.embfile_add("a.txt", b"x")
+    doc.set_metadata({"author": "担当 太郎", "title": "依頼者名_陳述書下書き.docx"})
+    doc.save(str(src_dir / "甲001.pdf")); doc.close()
+    path = str(src_dir / "甲001.pdf")
+    assert rename.pdf_extras(path) == ["作成者などの情報", "添付ファイル", "注釈"]
+    plans = rename.build_plan(str(src_dir), [("甲1", "契約書")])
+    results, out_dir = rename.execute(plans, str(src_dir), strip_metadata=True)
+    assert results[0][1]
+    with pymupdf.open(os.path.join(out_dir, "甲001 契約書.pdf")) as out:
+        assert not out.metadata.get("author") and not out.metadata.get("title")
+        assert out.embfile_count() == 1 and out[0].first_annot is not None

@@ -56,17 +56,26 @@ class Plan:
         return self.status in (STATUS_RENAME, STATUS_MERGE)
 
 
-def scan_pdfs(folder: str) -> dict[tuple, tuple[Kosho, str]]:
-    """フォルダ内のPDFを号証キー→(Kosho, 絶対パス)で返す。号証が取れないものは無視。"""
-    result: dict[tuple, tuple[Kosho, str]] = {}
-    for name in os.listdir(folder):
+def scan_pdfs_all(folder: str) -> dict[tuple, list[tuple[Kosho, str]]]:
+    """フォルダ内のPDFを号証キー→[(Kosho, 絶対パス), ...]（名前順）で返す。号証が取れないものは無視。
+
+    同じ号証と読めるPDF（「甲001.pdf」と「甲第1号証.pdf」など）は、全部をリストに入れる。
+    """
+    result: dict[tuple, list[tuple[Kosho, str]]] = {}
+    for name in sorted(os.listdir(folder)):
         if not name.lower().endswith(".pdf"):
             continue
         k = parse_kosho(name)
         if k is None:
             continue
-        result[k.key()] = (k, os.path.join(folder, name))
+        result.setdefault(k.key(), []).append((k, os.path.join(folder, name)))
     return result
+
+
+def scan_pdfs(folder: str) -> dict[tuple, tuple[Kosho, str]]:
+    """フォルダ内のPDFを号証キー→(Kosho, 絶対パス)で返す。同じ号証が2つ以上あるキーは入れない
+    （どれを使うかを黙って決めないため。重複は scan_pdfs_all で調べる）。"""
+    return {key: entries[0] for key, entries in scan_pdfs_all(folder).items() if len(entries) == 1}
 
 
 def folder_pdf_stats(folder: str) -> tuple[int, int]:
@@ -101,7 +110,9 @@ def _collect_open_branches(pdf_map: dict, kr: KoshoRange) -> list[tuple]:
 def build_plan(folder: str, records: list[tuple[str, str]]) -> list[Plan]:
     """計画を作る（実行しない）。records: [(番号セル, 標目), ...]
     単独号証はリネーム、範囲表記（甲001-1~2）は結合プランにする。"""
-    pdf_map = scan_pdfs(folder)
+    all_map = scan_pdfs_all(folder)
+    dup_map = {k: v for k, v in all_map.items() if len(v) > 1}
+    pdf_map = {k: v[0] for k, v in all_map.items()}
     matched_keys: set[tuple] = set()
     seen_record_keys: set[tuple] = set()
     new_name_owner: dict[str, str] = {}
@@ -121,6 +132,12 @@ def build_plan(folder: str, records: list[tuple[str, str]]) -> list[Plan]:
                                   f"{kr.seibetsu}{kr.kigou}{kr.number:03d}-{kr.lo}~", None))
                 continue
             seen_record_keys.add(rkey)
+
+            if kr.too_wide:
+                plans.append(Plan(STATUS_NO_PDF, None, hyoumoku, None,
+                                  f"{kr.seibetsu}{kr.kigou}{kr.number:03d}-{kr.lo}~{kr.hi or ''}"
+                                  "（枝番の範囲が広すぎるか逆順です。確かめてください）", None))
+                continue
 
             if kr.open_ended:
                 # 開いた表記＝lo以降の存在分をすべて束ねる（飛び番フォールバックの出口）
@@ -142,8 +159,19 @@ def build_plan(folder: str, records: list[tuple[str, str]]) -> list[Plan]:
 
             if not ordered or missing:
                 # 束が空 or 一部欠落 → 警告。結合しない（証拠の取りこぼし防止）。
-                note = label if not missing else f"{label}（欠番: {','.join(map(str, missing))}）"
+                shown = ",".join(map(str, missing[:10])) + (f" ほか{len(missing) - 10}件" if len(missing) > 10 else "")
+                note = label if not missing else f"{label}（欠番: {shown}）"
                 plans.append(Plan(STATUS_NO_PDF, None, hyoumoku, None, note, None))
+                continue
+
+            dups = [k for k in ordered if k in dup_map]
+            if dups:
+                # 同じ号証のPDFが2つ以上ある枝番がある → どれを束ねるか決めない
+                for k in dups:
+                    matched_keys.add(k)
+                names = "、".join(os.path.basename(p) for k in dups for _, p in dup_map[k])
+                plans.append(Plan(STATUS_COLLISION, None, hyoumoku, None,
+                                  f"{label}（同じ号証のPDFが複数: {names}）", None))
                 continue
 
             source_paths = [pdf_map[k][1] for k in ordered]
@@ -174,6 +202,14 @@ def build_plan(folder: str, records: list[tuple[str, str]]) -> list[Plan]:
             continue
         seen_record_keys.add(key)
 
+        if key in dup_map:
+            # 同じ号証と読めるPDFが2つ以上 → どれを使うか黙って決めない（要確認）
+            matched_keys.add(key)
+            names = "、".join(os.path.basename(p) for _, p in dup_map[key])
+            plans.append(Plan(STATUS_COLLISION, kosho, hyoumoku, None,
+                              f"同じ号証のPDFが複数: {names}", None))
+            continue
+
         entry = pdf_map.get(key)
         if entry is None:
             plans.append(Plan(STATUS_NO_PDF, kosho, hyoumoku, None, None, None))
@@ -196,15 +232,51 @@ def build_plan(folder: str, records: list[tuple[str, str]]) -> list[Plan]:
     # 号証の順に並べる（フォルダの読み取り順に左右されないように）
     # 種別は甲乙丙丁の順（文字コード順だと乙が甲より前になる）
     order = {s: i for i, s in enumerate("甲乙丙丁")}
-    for key, (kosho, path) in sorted(pdf_map.items(),
-                                     key=lambda kv: (order.get(kv[0][0], 9), kv[0][1], kv[0][2], kv[0][3] or 0)):
+    for key, entries in sorted(all_map.items(),
+                               key=lambda kv: (order.get(kv[0][0], 9), kv[0][1], kv[0][2], kv[0][3] or 0)):
         if key not in matched_keys:
-            plans.append(Plan(STATUS_NOT_IN_TEMPLATE, kosho, "", path, os.path.basename(path), None))
+            for kosho, path in entries:
+                plans.append(Plan(STATUS_NOT_IN_TEMPLATE, kosho, "", path, os.path.basename(path), None))
 
     return plans
 
 
 OUTPUT_SUFFIX = "_提出用"
+
+# 提出前に知らせる、PDFの見えにくい中身（レビュー M8）。証拠の改変にならないよう勝手には消さず、
+# 利用者が「メタデータだけ消す」を選べるようにする。
+_META_KEYS = ("author", "title", "subject", "keywords", "creator")
+
+
+def pdf_extras(path: str) -> list[str]:
+    """PDFが持つ、画面では見えにくい中身の種類（作成者などの情報・添付ファイル・注釈・JavaScript）。"""
+    found: list[str] = []
+    try:
+        with pymupdf.open(path) as doc:
+            if doc.needs_pass or doc.is_encrypted:
+                return []
+            meta = doc.metadata or {}
+            if any((meta.get(k) or "").strip() for k in _META_KEYS) or doc.get_xml_metadata().strip():
+                found.append("作成者などの情報")
+            if doc.embfile_count():
+                found.append("添付ファイル")
+            if any(page.first_annot is not None for page in doc):
+                found.append("注釈")
+            cat = doc.pdf_catalog()
+            names = doc.xref_get_key(cat, "Names")
+            if doc.xref_get_key(cat, "OpenAction")[0] != "null" or "JavaScript" in names[1]:
+                found.append("JavaScript・自動の動作")
+    except Exception:  # noqa: BLE001 — 読めないものは書き出しの段で失敗として出る
+        return []
+    return found
+
+
+def _copy_without_metadata(src: str, dest) -> None:
+    """作成者などの情報だけを消して新規保存する（ページ・注釈・添付はそのまま）。"""
+    with pymupdf.open(src) as doc:
+        doc.set_metadata({})
+        doc.del_xml_metadata()
+        safepath.save_pdf_new(doc, dest, garbage=1)
 
 
 def _merge_pdfs(source_paths: list[str], dest) -> None:
@@ -219,7 +291,8 @@ def _merge_pdfs(source_paths: list[str], dest) -> None:
         out.close()
 
 
-def execute(plans: list[Plan], src_folder: str) -> tuple[list[tuple[Plan, bool, str]], str]:
+def execute(plans: list[Plan], src_folder: str,
+            strip_metadata: bool = False) -> tuple[list[tuple[Plan, bool, str]], str]:
     """提出物一式を（元フォルダ名）_提出用 に生成する。元フォルダは一切変更しない。
     - 単独号証: 原本を正規名でコピー
     - 範囲表記: 枝番束を結合して範囲名で出力
@@ -245,7 +318,10 @@ def execute(plans: list[Plan], src_folder: str) -> tuple[list[tuple[Plan, bool, 
                 results.append((p, True, "結合完了"))
             else:
                 assert p.current_path
-                safepath.copy_new(p.current_path, dest)
+                if strip_metadata:
+                    _copy_without_metadata(p.current_path, dest)
+                else:
+                    safepath.copy_new(p.current_path, dest)
                 results.append((p, True, "リネーム完了"))
         except Exception as e:  # noqa: BLE001 - PDF破損等も含めて1件失敗で止めない
             results.append((p, False, f"失敗: {e}"))

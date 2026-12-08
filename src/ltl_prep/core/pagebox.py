@@ -32,3 +32,19 @@ def fit_cropbox_to_mediabox(doc, page_no: int) -> bool:
     doc.xref_set_key(page.xref, "CropBox",
                      f"[{visible.x0:g} {visible.y0:g} {visible.x1:g} {visible.y1:g}]")
     return True
+
+
+# 画面用に1ページを描くときの画素数（幅×高さ）の上限。幅だけで拡大率を決めると、細長いページ
+# （幅100pt・高さ14400pt など）で1ページ数百MBになるため（レビュー M3）
+MAX_VIEW_PIXELS = 16_000_000
+
+
+def view_zoom(rect, width: int, max_pixels: int = MAX_VIEW_PIXELS) -> float:
+    """幅 width 画素に合わせる拡大率。ただし幅×高さが max_pixels を超えないように縮める。"""
+    w, h = rect.width, rect.height
+    if w <= 0 or h <= 0:
+        return 1.0
+    zoom = width / w
+    if (w * zoom) * (h * zoom) > max_pixels:
+        zoom = (max_pixels / (w * h)) ** 0.5
+    return zoom

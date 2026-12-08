@@ -12,6 +12,7 @@ import http.client
 import json
 import re
 import ssl
+import time
 import urllib.error
 import urllib.request
 
@@ -115,6 +116,23 @@ def _status_error_bare(status: int, detail: str) -> ProviderError:
     return ServiceError(f"AIサービスへの依頼が受け付けられませんでした（HTTP {status}{why}）。", status)
 
 
+def _read_until(resp, deadline: float) -> bytes:
+    """返事を読む。timeout は1回の受信ごとの待ち時間なので、少しずつ返して待たせ続ける相手に備えて
+    全体の締め切りも設ける（レビュー M5）。"""
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        if time.monotonic() > deadline:
+            raise TimeoutError
+        chunk = resp.read(64 * 1024)
+        if not chunk:
+            return b"".join(chunks)
+        chunks.append(chunk)
+        total += len(chunk)
+        if total > MAX_RESPONSE_BYTES:
+            return b"".join(chunks)
+
+
 def send_json(url: str, payload: dict | None, headers: dict, timeout: float, method: str = "POST") -> dict:
     """JSON を送って JSON を受け取る。宛先が許可外なら送らずに ProviderError。"""
     if not endpoints.is_allowed_url(url):
@@ -126,8 +144,9 @@ def send_json(url: str, payload: dict | None, headers: dict, timeout: float, met
     for k, v in headers.items():
         req.add_header(k, v)
     try:
+        deadline = time.monotonic() + timeout
         with _opener().open(req, timeout=timeout) as resp:
-            body = resp.read(MAX_RESPONSE_BYTES + 1)
+            body = _read_until(resp, deadline)
     except urllib.error.HTTPError as e:
         try:
             detail = _service_detail(e.read(16 * 1024))

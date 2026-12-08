@@ -75,8 +75,18 @@ def collect_items(folder: str) -> list[EvidenceItem]:
         if not label:
             item.remark = "号証を読めません"
         items.append(item)
-    items.sort(key=lambda it: it.sort_key)
+    items.sort(key=lambda it: (it.sort_key, Path(it.path).name))
+    counts: dict[str, int] = {}
+    for it in items:
+        if it.evidence_number:
+            counts[it.evidence_number] = counts.get(it.evidence_number, 0) + 1
+    for it in items:
+        if counts.get(it.evidence_number, 0) > 1:
+            it.remark = DUPLICATE_REMARK
     return items
+
+
+DUPLICATE_REMARK = "同じ号証のPDFが複数あります（要確認）"
 
 
 # ---------------------------------------------------------------------------
@@ -255,16 +265,52 @@ def _set_text(ws, row: int, col: int, value: str):
     return cell
 
 
+CELL_MAX = 2000   # 表の1欄の文字数の上限（Excel の上限 32767 よりずっと小さく、証拠説明書には十分）
+_CELL_LABELS = (("evidence_number", "号証"), ("title", "標目"), ("date", "作成年月日"),
+                ("author", "作成者"), ("purpose", "立証趣旨"), ("remark", "備考"))
+
+
+def clean_text(value: str) -> str:
+    """表に入力・貼り付けられた文を整える。改行・タブは空白にし、制御文字は取り除く
+    （AIの返答と同じ整え方。制御文字は Excel に書けないため）。"""
+    v = re.sub(r"[\r\n\t]+", " ", value or "")
+    return _CTRL_RE.sub("", v).strip()
+
+
+def check_items(items: list[EvidenceItem]) -> list[str]:
+    """書き出す前の確認。問題があれば、行（何番目か・号証）と欄を名指しした文のリストを返す。"""
+    problems: list[str] = []
+    seen: dict[str, int] = {}
+    for i, it in enumerate(items, 1):
+        where = f"{i}行目" + (f"（{it.evidence_number}）" if it.evidence_number else "")
+        for key, label in _CELL_LABELS:
+            if len(getattr(it, key) or "") > CELL_MAX:
+                problems.append(f"{where}の{label}が長すぎます（{CELL_MAX}文字まで）。")
+        if it.evidence_number:
+            if it.evidence_number in seen:
+                problems.append(f"{where}の号証が{seen[it.evidence_number]}行目と同じです。")
+            else:
+                seen[it.evidence_number] = i
+    return problems
+
+
 def write_schedule_xlsx(items: list[EvidenceItem], out_dir) -> Path:
-    """証拠説明書（公式書式に準拠したレイアウト）を out_dir に新規作成する。上書きしない。
+    """証拠説明書を out_dir に新規作成する。上書きしない。"""
+    dest = safepath.safe_output_path(out_dir, OUTPUT_NAME)
+    data = build_schedule_xlsx(items)
+    with safepath.open_new(dest) as f:
+        f.write(data)
+    return dest
+
+
+def build_schedule_xlsx(items: list[EvidenceItem]) -> bytes:
+    """証拠説明書（公式書式に準拠したレイアウト）の xlsx をバイト列で作る。
 
     移植元にあった「ファイルの保存場所を書いた非表示列」は入れない。提出する書類に
     PC内のフォルダ名（依頼者名などを含みうる）が残らないようにするため。
     """
     import openpyxl
     from openpyxl.styles import Alignment, Border, Font, Side
-
-    dest = safepath.safe_output_path(out_dir, OUTPUT_NAME)
 
     wb = openpyxl.Workbook()
     ws = wb.active
@@ -306,7 +352,8 @@ def write_schedule_xlsx(items: list[EvidenceItem], out_dir) -> Path:
     start_row = 12
     for i, it in enumerate(items):
         r = start_row + i
-        values = [it.evidence_number, it.title, it.date, it.author, it.purpose, "", it.remark]
+        values = [clean_text(v) for v in
+                  (it.evidence_number, it.title, it.date, it.author, it.purpose, "", it.remark)]
         for col, v in enumerate(values, 1):
             if col == 6:
                 continue
@@ -326,6 +373,4 @@ def write_schedule_xlsx(items: list[EvidenceItem], out_dir) -> Path:
 
     buf = io.BytesIO()
     wb.save(buf)
-    with safepath.open_new(dest) as f:
-        f.write(buf.getvalue())
-    return dest
+    return buf.getvalue()
