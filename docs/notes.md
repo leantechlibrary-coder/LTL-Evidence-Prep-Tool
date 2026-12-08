@@ -407,3 +407,17 @@ Opuさんが最後まで通しで使ってみての相談から、次の2つを�
   - 読み取りが終わったときの一言「OCRの下書きです。PDFと見比べて仕上げてください。」
 - Store の説明文・ヘルプにも同じ趣旨の文（PCの中で読み取る／AIで読み取るの2通り、どちらも人が確かめる下書き）を載せる。合成データの精度の数字は外に出さない。
 - Store 文案の「AIで読み取る」には、APIキーのサービスは書類の画像を外部のサーバーへ送ること、PC内のAI（LM Studio・Ollama）はPCの性能によって時間がかかることを書く（Opuさんの指摘）。
+
+## 2026-12-08（Store の30日試用）
+
+- Opuさんの決定：試用は Store の「期限付きの無料試用（30日）」を使い、出品は1つにする（別の無料アプリにしない）。
+  - 2026-03 の別ツールでは、PyQt6 から Store のライセンスを読むのが大変で、試用版を別の無料アプリ（初回起動から自前でロック）にした。今回は比べた結果、Store の試用を選んだ。理由：期限切れ後は Windows が起動を止めて購入の画面を出す（Microsoft Learn「Implement a trial version of your app」）。試用は Microsoft アカウントに紐づき、入れ直してもリセットされない（自前ロックは入れ直しで戻せる）。購入しても同じアプリのまま使え、毎回パッケージを2つ作らずに済む。
+- 依存の追加（理由）：pywinrt（winrt-runtime 4.2.1・winrt-Windows.Services.Store・Foundation・Foundation.Collections 4!10.0.28000.2957。MIT。Windows だけ）。StoreContext で試用の状態（IsActive・IsTrial・TrialTimeRemaining）を読み、購入の画面（RequestPurchaseAsync）を出すため。Python 3.14 の Windows 用ホイールがあり、PyInstaller のフックも同梱。自前で COM を ctypes で呼ぶより間違いが少ない。typing_extensions（PSF-2.0）が一緒に入る。
+- 作り（src/ltl_prep/store_license.py、GUI から独立）:
+  - 読めないとき（Windows 以外・部品がない・Store から入れていない・呼び出しの失敗）は「不明」として使える扱い。買った人を締め出さないことを優先する。期限切れの最後の砦は Windows 側の起動の停止。
+  - 呼び出しは非同期で、完了をシグナルで画面のスレッドに渡す（画面を止めない）。購入の画面は、親ウィンドウ（hwnd）を initialize_with_window で渡してから出す（デスクトップアプリで必要）。
+  - 画面：ステータスバーに「試用版：残り N 日」と「購入する」ボタン。期限切れなら作業の画面を押せなくし、購入の案内を1回だけ出す。購入したら読み直して解除。購入の画面を出せなかったときは Store アプリの商品ページを開く。
+  - 使っている途中の変化（購入・期限切れ）は OfflineLicensesChanged で受け取って読み直す。
+- 通信について：Store の状態の確認は Windows（Store のサービス）が行う。アプリは HTTP を使わない（CLAUDE.md の「通信は ai/ だけ」は変わらない）。
+- 確かめたこと：判定と画面の動きは偽の Store でテスト。Windows の CI で、本物の部品を読み込んで呼んでも落ちないことを確かめる（Store から入れていないので結果は製品版か不明）。本物の試用の状態は、Store で公開したあとでないと確かめられない（手で入れた MSIX は製品版扱い）。最初の公開後、別の Microsoft アカウントで確かめる。
+- exe の検査（check_bundle）に winrt を足し、第三者ライセンス一覧を作り直した（Windows 用ホイールを Linux に入れて生成。追加分だけの差分）。

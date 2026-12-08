@@ -63,7 +63,9 @@ PYTHON_BINARIES = {
 PACKAGE_DIRS = ("PyQt6", "pymupdf", "fontTools", "pywin32_ctypes", "win32ctypes", "ltl_prep",
                 "openpyxl", "keyring", "jaraco", "more_itertools", "et_xmlfile",
                 # ローカルOCR。numpy.libs は numpy が同梱する OpenBLAS 等（numpy の LICENSE.txt に記載）
-                "onnxruntime", "numpy", "numpy.libs", "google", "flatbuffers")
+                "onnxruntime", "numpy", "numpy.libs", "google", "flatbuffers",
+                # Store の試用の確認（pywinrt。_winrt.pyd は winrt-runtime の一部）
+                "winrt")
 
 # このアプリは Qt の通信機能を使わない（通信は ai/ の urllib だけ）。PyQt6 の Python モジュール名
 FORBIDDEN_QT = ("QtNetwork.", "QtWebEngine", "QtQml.", "QtQuick.")

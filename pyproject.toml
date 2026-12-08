@@ -13,6 +13,11 @@ dependencies = [
     "keyring==25.7.0",     # MIT。Windows 資格情報マネージャーへの APIキー保存
     "onnxruntime==1.32.0", # MIT。ローカルOCRのモデルを動かす（テレメトリは core/ocr.py で止める）
     "numpy==2.5.5",        # BSD-3-Clause ほか。OCRの前後の処理（onnxruntime も必要とする）
+    # MIT。Store の試用（30日）の状態を読み、購入の画面を出す（Windows.Services.Store）。Windows だけ
+    "winrt-runtime==4.2.1; sys_platform == 'win32'",
+    "winrt-Windows.Services.Store==4!10.0.28000.2957; sys_platform == 'win32'",
+    "winrt-Windows.Foundation==4!10.0.28000.2957; sys_platform == 'win32'",
+    "winrt-Windows.Foundation.Collections==4!10.0.28000.2957; sys_platform == 'win32'",
 ]
 
 [dependency-groups]
