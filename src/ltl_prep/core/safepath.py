@@ -3,6 +3,8 @@
 方針:
   - 元ファイルは変更しない。出力は新しく作ったフォルダへ書く。
   - 既存ファイルは上書きしない（排他作成 'xb' で開く）。
+  - 書きかけのファイルを正式な名前で残さない。一時名で書き、書き終えてから正式な名前にする
+    （空き容量不足・ネットワークドライブの切断などで途中で失敗すると、一時ファイルは消す）。
   - 出力先が出力フォルダの直下以外を指したら拒否する。
   - Windows で使えない名前（禁止文字・予約名・末尾のピリオド/空白・長すぎる名前）を拒否する。
 
@@ -15,6 +17,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+from contextlib import contextmanager
 from pathlib import Path
 
 # Windows のファイル名に使えない文字と制御文字
@@ -153,9 +156,55 @@ def safe_output_path(out_dir: str | os.PathLike, name: str) -> Path:
     return dest
 
 
+TEMP_PREFIX = ".~"
+TEMP_SUFFIX = ".part"
+
+
+def _temp_path(dest: Path) -> Path:
+    """dest と同じフォルダの一時ファイル名（まだ無いもの）。"""
+    for i in range(1000):
+        tag = "" if i == 0 else f"{i}"
+        tmp = dest.with_name(f"{TEMP_PREFIX}{dest.stem}{tag}{TEMP_SUFFIX}")
+        if not tmp.exists():
+            return tmp
+    raise UnsafePathError("一時ファイルを作れません。")
+
+
+def _rename_no_replace(tmp: Path, dest: Path) -> None:
+    """tmp を dest に名前替えする。dest が既にあれば FileExistsError（上書きしない）。"""
+    if os.name == "nt":
+        os.rename(tmp, dest)          # Windows は既存の名前があれば失敗する
+    else:
+        os.link(tmp, dest)            # POSIX の rename は上書きするので、link で作ってから消す
+        os.unlink(tmp)
+
+
+@contextmanager
 def open_new(dest: Path):
-    """新規ファイルとして開く。既に存在すれば FileExistsError（上書きしない）。"""
-    return open(dest, "xb")
+    """新規ファイルとして書く。既に存在すれば FileExistsError（上書きしない）。
+
+    一時名で書き、with を抜けるときに flush・fsync してから正式な名前にする。
+    途中で例外が出たら一時ファイルを消し、正式な名前のファイルは作らない。
+    """
+    dest = Path(dest)
+    if dest.exists():
+        raise FileExistsError(str(dest))
+    tmp = _temp_path(dest)
+    f = open(tmp, "xb")
+    try:
+        try:
+            yield f
+            f.flush()
+            os.fsync(f.fileno())
+        finally:
+            f.close()
+        _rename_no_replace(tmp, dest)
+    except BaseException:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
 
 
 def copy_new(src: str | os.PathLike, dest: Path) -> None:

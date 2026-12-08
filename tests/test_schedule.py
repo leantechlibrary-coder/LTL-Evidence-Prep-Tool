@@ -113,3 +113,27 @@ def test_write_schedule_xlsx(tmp_path):
         assert not any(isinstance(v, str) and "秘密の依頼者" in v for v in row)
     with pytest.raises(Exception):
         sc.write_schedule_xlsx(items, tmp_path)   # 上書きしない
+
+
+def test_duplicate_kosho_marked_and_blocked(tmp_path):
+    """同じ号証のPDFが2つあれば備考で知らせ、書き出し前の確認で止める（レビュー H3）。"""
+    import pymupdf
+    from ltl_prep.core import schedule as S
+    for name in ("甲001.pdf", "甲第1号証.pdf", "甲002.pdf"):
+        doc = pymupdf.open(); doc.new_page(); doc.save(str(tmp_path / name)); doc.close()
+    items = S.collect_items(str(tmp_path))
+    assert [it.remark for it in items].count(S.DUPLICATE_REMARK) == 2
+    problems = S.check_items(items)
+    assert len(problems) == 1 and "2行目" in problems[0] and "1行目" in problems[0]
+
+
+def test_control_chars_cleaned_and_long_cell_named(tmp_path):
+    """制御文字は取り除いて書き出せる。長すぎる欄は行と欄を名指しする（レビュー M4）。"""
+    from ltl_prep.core import schedule as S
+    assert S.clean_text("契約書\x0b写し\n2通") == "契約書写し 2通"
+    it = S.EvidenceItem(path="a.pdf", evidence_number="甲001", title="契約書\x0b写し")
+    data = S.build_schedule_xlsx([it])
+    assert data[:2] == b"PK"
+    long = S.EvidenceItem(path="b.pdf", evidence_number="甲002", purpose="あ" * (S.CELL_MAX + 1))
+    problems = S.check_items([it, long])
+    assert problems == [f"2行目（甲002）の立証趣旨が長すぎます（{S.CELL_MAX}文字まで）。"]

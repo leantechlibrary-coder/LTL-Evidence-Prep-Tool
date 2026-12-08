@@ -423,3 +423,14 @@ def test_execute_order_plan_with_progress(tmp_path):
     assert res["files"] == ["甲001-1.pdf", "甲001-2.pdf", "甲002.pdf"]
     assert seen[0] == (0, 3) and seen[-1] == (3, 3)
     assert sorted(p.name for p in src.iterdir()) == ["束_001.pdf", "束_002.pdf", "束_003.pdf"]
+
+
+def test_execute_refuses_duplicate_out_names(tmp_path):
+    """同じ号証になるファイルが2つあれば、どちらも書かない（レビュー H3）。"""
+    import pymupdf
+    from ltl_prep.core import stamp as ST
+    for name in ("甲001.pdf", "甲第1号証.pdf", "甲002.pdf"):
+        doc = pymupdf.open(); doc.new_page(); doc.save(str(tmp_path / name)); doc.close()
+    plan = ST.plan_stamps(str(tmp_path))["plan"]
+    res = ST.execute_stamps(plan, str(tmp_path), do_print=False)
+    assert len(res["failed"]) == 2 and len(res["files"]) == 1

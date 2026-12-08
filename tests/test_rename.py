@@ -226,3 +226,22 @@ def test_skipped_pdfs_are_in_kosho_order(tmp_path):
     plans = build_plan(str(tmp_path), [("甲99", "x")])
     skipped = [p.current_name for p in plans if p.status == STATUS_NOT_IN_TEMPLATE]
     assert skipped == ["甲001-1.pdf", "甲001-2.pdf", "甲002.pdf", "甲010.pdf", "乙001.pdf"]
+
+
+def test_same_kosho_twice_is_collision_not_silent(tmp_path):
+    """同じ号証と読めるPDFが2つ以上あれば、黙って1つを選ばずに重複にする（レビュー H3）。"""
+    for name in ("甲001.pdf", "甲1 旧版の契約書.pdf", "甲第1号証.pdf", "甲002.pdf"):
+        doc = pymupdf.open(); doc.new_page(); doc.save(str(tmp_path / name)); doc.close()
+    plans = rename.build_plan(str(tmp_path), [("甲1", "売買契約書"), ("甲2", "領収書")])
+    col = [p for p in plans if p.status == rename.STATUS_COLLISION]
+    assert len(col) == 1 and not col[0].will_output
+    assert "甲第1号証.pdf" in col[0].current_name and "甲001.pdf" in col[0].current_name
+    assert [p.new_name for p in plans if p.will_output] == ["甲002 領収書.pdf"]
+
+
+def test_same_kosho_without_record_lists_all_files(tmp_path):
+    for name in ("甲001.pdf", "甲第1号証.pdf"):
+        doc = pymupdf.open(); doc.new_page(); doc.save(str(tmp_path / name)); doc.close()
+    plans = rename.build_plan(str(tmp_path), [])
+    assert sorted(p.current_name for p in plans if p.status == rename.STATUS_NOT_IN_TEMPLATE) == \
+        ["甲001.pdf", "甲第1号証.pdf"]

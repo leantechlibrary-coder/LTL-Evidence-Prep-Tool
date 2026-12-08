@@ -190,3 +190,31 @@ def test_split_after_redact_uses_same_workspace(tmp_path):
     out = split.split_pdf(res.output_file, [1])
     assert Path(out.output_dir) == Path(res.output_dir).parent / "1_分割"
     assert sorted(p.name for p in tmp_path.iterdir()) == ["束.pdf", "束_書証準備"]
+
+
+def test_unredacted_pages_drop_attachments_and_notes(tmp_path):
+    """墨消ししないページの添付・メモ注釈も出力に残さない（レビュー H1）。見える注釈は焼き込む。"""
+    src = tmp_path / "束.pdf"
+    doc = pymupdf.open()
+    for i in range(3):
+        p = doc.new_page(width=595, height=842)
+        p.insert_text((72, 100), f"PAGE{i + 1}", fontsize=20)
+    p = doc[2]
+    p.add_file_annot((100, 300), b"client secret memo", "memo.txt")
+    p.add_text_annot((100, 400), "依頼者のメモ")
+    fr = p.add_freetext_annot(pymupdf.Rect(100, 500, 300, 540), "VISIBLE", fontsize=14)
+    fr.update()
+    doc.embfile_add("other.txt", b"other file")
+    doc.save(str(src))
+    doc.close()
+
+    res = redact.redact_pdf(str(src), [_box(0, _word_rect(src, 0, "PAGE1"))])
+    raw = Path(res.output_file).read_bytes()
+    assert b"client secret memo" not in raw
+    with pymupdf.open(res.output_file) as out:
+        assert out.embfile_count() == 0
+        for page in out:
+            assert page.first_annot is None and page.first_widget is None
+        assert "依頼者のメモ" not in out[2].get_text()
+        assert "VISIBLE" in out[2].get_text()      # 見える注釈は中身として残る
+        assert "PAGE3" in out[2].get_text()

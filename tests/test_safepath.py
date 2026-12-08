@@ -96,3 +96,28 @@ def test_copy_new_refuses_existing(tmp_path):
     assert dst.read_bytes() == b"data"
     with pytest.raises(FileExistsError):
         sp.copy_new(src, dst)
+
+
+def test_open_new_leaves_nothing_when_write_fails(tmp_path):
+    """書き込みの途中で失敗したら、正式な名前のファイルも一時ファイルも残さない（レビュー H2）。"""
+    from ltl_prep.core import safepath
+    dest = tmp_path / "甲001 契約書.pdf"
+    with pytest.raises(OSError):
+        with safepath.open_new(dest) as f:
+            f.write(b"%PDF-1.7 half")
+            raise OSError("No space left on device")
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_open_new_writes_and_refuses_existing(tmp_path):
+    from ltl_prep.core import safepath
+    dest = tmp_path / "a.pdf"
+    with safepath.open_new(dest) as f:
+        f.write(b"one")
+    assert dest.read_bytes() == b"one"
+    assert [p.name for p in tmp_path.iterdir()] == ["a.pdf"]
+    with pytest.raises(FileExistsError):
+        with safepath.open_new(dest) as f:
+            f.write(b"two")
+    assert dest.read_bytes() == b"one"
+    assert [p.name for p in tmp_path.iterdir()] == ["a.pdf"]

@@ -330,14 +330,15 @@ class SchedulePage(Page):
     def items(self) -> list[schedule.EvidenceItem]:
         out = []
         for r in range(self.table.rowCount()):
+            clean = schedule.clean_text
             out.append(schedule.EvidenceItem(
                 path=self.row_path(r),
-                evidence_number=self.cell(r, "evidence_number"),
-                title=self.cell(r, "title").strip(),
-                date=schedule.to_wareki(self.cell(r, "date").strip()),
-                author=self.cell(r, "author").strip(),
-                purpose=self.cell(r, "purpose").strip(),
-                remark=self.cell(r, "remark").strip(),
+                evidence_number=clean(self.cell(r, "evidence_number")),
+                title=clean(self.cell(r, "title")),
+                date=schedule.to_wareki(clean(self.cell(r, "date"))),
+                author=clean(self.cell(r, "author")),
+                purpose=clean(self.cell(r, "purpose")),
+                remark=clean(self.cell(r, "remark")),
             ))
         return out
 
@@ -513,10 +514,20 @@ class SchedulePage(Page):
     def run(self) -> None:
         items = self.items()
         folder = self._loaded_folder
+        problems = schedule.check_items(items)
+        if problems:
+            more = f"\nほか{len(problems) - 10}件" if len(problems) > 10 else ""
+            self.show_error("書き出せません。次の行を直してください。\n"
+                            + "\n".join(problems[:10]) + more)
+            return
 
         def write():
+            data = schedule.build_schedule_xlsx(items)   # 中身を作り終えてから出力フォルダを作る
             out_dir = safepath.make_output_dir(folder, OUTPUT_SUFFIX, safepath.STEP_SCHEDULE)
-            return schedule.write_schedule_xlsx(items, out_dir)
+            dest = safepath.safe_output_path(out_dir, schedule.OUTPUT_NAME)
+            with safepath.open_new(dest) as f:
+                f.write(data)
+            return dest
         self.start_job(Job(write), self._written)
 
     def _written(self, dest) -> None:

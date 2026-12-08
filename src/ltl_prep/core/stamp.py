@@ -501,9 +501,18 @@ def execute_stamps(plan: List[dict], folder: str, font_size: int = 16,
     files: List[str] = []
     failed: List[dict] = []
     total = len(plan)
+    name_count: dict = {}
+    for e in plan:
+        k = e["out_name"].casefold()
+        name_count[k] = name_count.get(k, 0) + 1
     for i, e in enumerate(plan):
         if progress is not None:
             progress(i, total)
+        if name_count[e["out_name"].casefold()] > 1:
+            # 同じ号証になるファイルが2つ以上 → どれを使うか黙って決めない（どれも書かない）
+            failed.append({"src": e["src_name"],
+                           "error": f"同じ号証（{e['out_name']}）になるファイルが複数あるため書き出しません"})
+            continue
         try:
             dst = safepath.safe_output_path(out_dir, e["out_name"])
             stamp_one(e["src_path"], dst, e["evidence_number"],

@@ -14,6 +14,9 @@
 出力: 元PDFと同じフォルダに作業フォルダ「元ファイル名_書証準備」を作り、その中の「0_墨消し」に
 「元ファイル名_墨消し.pdf」を書く。続けてPDF分割をすると、同じ作業フォルダの「1_分割」に書く。元PDFは変更しない。上書きしない。
 しおり・メタデータ（作成者など）・添付ファイルは引き継がない（名前などが入っていることがあるため）。
+墨消ししないページも、注釈とフォームは見た目のとおり中身に焼き込み、注釈としては残さない。
+メモ注釈・ファイル添付・音声・動画の注釈は、見た目が小さなアイコンでも中身（メモの文・添付したファイル）を
+持つので、焼き込む前に消す。ページのメタデータ（/Metadata・/PieceInfo）と動作（/AA）も消す。
 """
 from __future__ import annotations
 
@@ -31,6 +34,12 @@ JPEG_QUALITY = 90
 MIN_BOX_PT = 1.0          # これより細い・低い範囲は受け付けない（誤クリック）
 DARK_LIMIT = 40           # 確認：範囲の内側の画素がこの値以下（0〜255）なら黒とみなす
 BLACK = (0, 0, 0)
+# 見た目はアイコンだけで、中身（メモの文・添付ファイル・音声・動画）を持つ注釈。焼き込まずに消す
+HIDDEN_ANNOT_TYPES = frozenset({
+    pymupdf.PDF_ANNOT_TEXT, pymupdf.PDF_ANNOT_POPUP, pymupdf.PDF_ANNOT_FILE_ATTACHMENT,
+    pymupdf.PDF_ANNOT_SOUND, pymupdf.PDF_ANNOT_MOVIE, pymupdf.PDF_ANNOT_RICH_MEDIA,
+})
+PAGE_KEYS_TO_DROP = ("Metadata", "PieceInfo", "AA")
 
 
 @dataclass(frozen=True)
@@ -125,6 +134,9 @@ def build_redacted(doc: pymupdf.Document, by_page: dict[int, list[pymupdf.Rect]]
                               graphics=pymupdf.PDF_REDACT_LINE_ART_REMOVE_IF_COVERED,
                               text=pymupdf.PDF_REDACT_TEXT_REMOVE)
 
+    _drop_hidden_annots(doc)
+    doc.bake(annots=True, widgets=True)   # 残る注釈・フォームは見た目のとおり中身にする
+
     out = pymupdf.open()
     try:
         for page in doc:
@@ -134,7 +146,10 @@ def build_redacted(doc: pymupdf.Document, by_page: dict[int, list[pymupdf.Rect]]
                 newp = out.new_page(width=page.rect.width, height=page.rect.height)
                 newp.insert_image(newp.rect, stream=img)
             else:
-                out.insert_pdf(doc, from_page=no, to_page=no, links=False, annots=True)
+                out.insert_pdf(doc, from_page=no, to_page=no, links=False, annots=False)
+        for page in out:
+            for key in PAGE_KEYS_TO_DROP:
+                out.xref_set_key(page.xref, key, "null")
         out.set_metadata({})
         out.del_xml_metadata()
         return out.tobytes(garbage=4, deflate=True, clean=True)
@@ -142,11 +157,25 @@ def build_redacted(doc: pymupdf.Document, by_page: dict[int, list[pymupdf.Rect]]
         out.close()
 
 
+def _drop_hidden_annots(doc: pymupdf.Document) -> None:
+    for page in doc:
+        hidden = [a for a in page.annots() if a.type[0] in HIDDEN_ANNOT_TYPES]
+        for a in hidden:
+            page.delete_annot(a)
+
+
 def verify_redacted(data: bytes, by_page: dict[int, list[pymupdf.Rect]], page_count: int) -> None:
     """書き出す前の確認。消し残しの疑いがあれば RedactionCheckError。"""
     with pymupdf.open(stream=data, filetype="pdf") as doc:
         if doc.page_count != page_count:
             raise RedactionCheckError("ページ数が元のPDFと合いません。")
+        if doc.embfile_count():
+            raise RedactionCheckError("添付ファイルが残っています。")
+        for page in doc:
+            if page.first_annot is not None or page.first_widget is not None:
+                raise RedactionCheckError(f"{page.number + 1}ページ目に注釈・フォームが残っています。")
+            if any(doc.xref_get_key(page.xref, k)[0] != "null" for k in PAGE_KEYS_TO_DROP):
+                raise RedactionCheckError(f"{page.number + 1}ページ目にメタデータが残っています。")
         for no, rects in by_page.items():
             page = doc[no]
             where = f"{no + 1}ページ目"

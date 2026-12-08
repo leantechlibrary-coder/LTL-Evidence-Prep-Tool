@@ -56,17 +56,26 @@ class Plan:
         return self.status in (STATUS_RENAME, STATUS_MERGE)
 
 
-def scan_pdfs(folder: str) -> dict[tuple, tuple[Kosho, str]]:
-    """フォルダ内のPDFを号証キー→(Kosho, 絶対パス)で返す。号証が取れないものは無視。"""
-    result: dict[tuple, tuple[Kosho, str]] = {}
-    for name in os.listdir(folder):
+def scan_pdfs_all(folder: str) -> dict[tuple, list[tuple[Kosho, str]]]:
+    """フォルダ内のPDFを号証キー→[(Kosho, 絶対パス), ...]（名前順）で返す。号証が取れないものは無視。
+
+    同じ号証と読めるPDF（「甲001.pdf」と「甲第1号証.pdf」など）は、全部をリストに入れる。
+    """
+    result: dict[tuple, list[tuple[Kosho, str]]] = {}
+    for name in sorted(os.listdir(folder)):
         if not name.lower().endswith(".pdf"):
             continue
         k = parse_kosho(name)
         if k is None:
             continue
-        result[k.key()] = (k, os.path.join(folder, name))
+        result.setdefault(k.key(), []).append((k, os.path.join(folder, name)))
     return result
+
+
+def scan_pdfs(folder: str) -> dict[tuple, tuple[Kosho, str]]:
+    """フォルダ内のPDFを号証キー→(Kosho, 絶対パス)で返す。同じ号証が2つ以上あるキーは入れない
+    （どれを使うかを黙って決めないため。重複は scan_pdfs_all で調べる）。"""
+    return {key: entries[0] for key, entries in scan_pdfs_all(folder).items() if len(entries) == 1}
 
 
 def folder_pdf_stats(folder: str) -> tuple[int, int]:
@@ -101,7 +110,9 @@ def _collect_open_branches(pdf_map: dict, kr: KoshoRange) -> list[tuple]:
 def build_plan(folder: str, records: list[tuple[str, str]]) -> list[Plan]:
     """計画を作る（実行しない）。records: [(番号セル, 標目), ...]
     単独号証はリネーム、範囲表記（甲001-1~2）は結合プランにする。"""
-    pdf_map = scan_pdfs(folder)
+    all_map = scan_pdfs_all(folder)
+    dup_map = {k: v for k, v in all_map.items() if len(v) > 1}
+    pdf_map = {k: v[0] for k, v in all_map.items()}
     matched_keys: set[tuple] = set()
     seen_record_keys: set[tuple] = set()
     new_name_owner: dict[str, str] = {}
@@ -146,6 +157,16 @@ def build_plan(folder: str, records: list[tuple[str, str]]) -> list[Plan]:
                 plans.append(Plan(STATUS_NO_PDF, None, hyoumoku, None, note, None))
                 continue
 
+            dups = [k for k in ordered if k in dup_map]
+            if dups:
+                # 同じ号証のPDFが2つ以上ある枝番がある → どれを束ねるか決めない
+                for k in dups:
+                    matched_keys.add(k)
+                names = "、".join(os.path.basename(p) for k in dups for _, p in dup_map[k])
+                plans.append(Plan(STATUS_COLLISION, None, hyoumoku, None,
+                                  f"{label}（同じ号証のPDFが複数: {names}）", None))
+                continue
+
             source_paths = [pdf_map[k][1] for k in ordered]
             for k in ordered:
                 matched_keys.add(k)
@@ -174,6 +195,14 @@ def build_plan(folder: str, records: list[tuple[str, str]]) -> list[Plan]:
             continue
         seen_record_keys.add(key)
 
+        if key in dup_map:
+            # 同じ号証と読めるPDFが2つ以上 → どれを使うか黙って決めない（要確認）
+            matched_keys.add(key)
+            names = "、".join(os.path.basename(p) for _, p in dup_map[key])
+            plans.append(Plan(STATUS_COLLISION, kosho, hyoumoku, None,
+                              f"同じ号証のPDFが複数: {names}", None))
+            continue
+
         entry = pdf_map.get(key)
         if entry is None:
             plans.append(Plan(STATUS_NO_PDF, kosho, hyoumoku, None, None, None))
@@ -196,10 +225,11 @@ def build_plan(folder: str, records: list[tuple[str, str]]) -> list[Plan]:
     # 号証の順に並べる（フォルダの読み取り順に左右されないように）
     # 種別は甲乙丙丁の順（文字コード順だと乙が甲より前になる）
     order = {s: i for i, s in enumerate("甲乙丙丁")}
-    for key, (kosho, path) in sorted(pdf_map.items(),
-                                     key=lambda kv: (order.get(kv[0][0], 9), kv[0][1], kv[0][2], kv[0][3] or 0)):
+    for key, entries in sorted(all_map.items(),
+                               key=lambda kv: (order.get(kv[0][0], 9), kv[0][1], kv[0][2], kv[0][3] or 0)):
         if key not in matched_keys:
-            plans.append(Plan(STATUS_NOT_IN_TEMPLATE, kosho, "", path, os.path.basename(path), None))
+            for kosho, path in entries:
+                plans.append(Plan(STATUS_NOT_IN_TEMPLATE, kosho, "", path, os.path.basename(path), None))
 
     return plans
 
