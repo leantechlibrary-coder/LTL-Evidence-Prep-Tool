@@ -140,7 +140,7 @@ EXTRACTION_PROMPT = """あなたは法律事務所の証拠整理を支援して
 
 EXTRACTION_KEYS = ("title", "author", "date", "purpose")
 
-# AIに返させる形（JSON スキーマ）。各社・ローカルの「決まった形で返す」機能に渡す。
+# AIに返させる形（JSON スキーマ）。各社の「決まった形で返す」機能に渡す（このPCの中のAIには渡さない。遅くなるため）。
 # 文字数の上限（maxLength）は各社で使えないことが多いので入れず、validate_extraction で確かめる。
 EXTRACTION_SCHEMA = {
     "type": "object",
