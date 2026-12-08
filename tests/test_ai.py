@@ -307,3 +307,76 @@ def test_http_roundtrip_lmstudio_port():
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+# ---- 返答の形を固定する・AIに道具を渡さない ----
+
+from ltl_prep.core.schedule import EXTRACTION_SCHEMA  # noqa: E402
+
+# AIに「道具」（関数呼び出し・Web検索・コード実行・ファイル操作など）を渡すときに各社が使う項目名
+_TOOL_KEYS = {"tools", "tool_choice", "toolConfig", "functions", "function_call", "tool_config",
+              "mcp_servers", "web_search_options", "plugins", "container", "include"}
+
+
+def _all_keys(obj):
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            yield k
+            yield from _all_keys(v)
+    elif isinstance(obj, list):
+        for v in obj:
+            yield from _all_keys(v)
+
+
+def _build(provider):
+    key = make_short_key() if provider == P.BEDROCK else "sk-test-key"
+    model = LOCAL_MODELS.get(provider) or P.DEFAULT_MODELS[provider]
+    return P.build_request(provider, model, key, PNG)
+
+
+def test_schema_is_strict():
+    assert EXTRACTION_SCHEMA["additionalProperties"] is False
+    assert set(EXTRACTION_SCHEMA["required"]) == {"title", "author", "date", "purpose"}
+    assert all(v == {"type": "string", "description": v["description"]}
+               for v in EXTRACTION_SCHEMA["properties"].values())
+
+
+@pytest.mark.parametrize("provider", P.PROVIDERS)
+def test_every_provider_fixes_the_answer_shape(provider):
+    p = _build(provider).payload
+    if provider == P.ANTHROPIC:
+        fmt = p["output_config"]["format"]
+        assert fmt["type"] == "json_schema" and fmt["schema"] == EXTRACTION_SCHEMA
+    elif provider == P.OPENAI:
+        fmt = p["text"]["format"]
+        assert fmt["type"] == "json_schema" and fmt["strict"] is True and fmt["schema"] == EXTRACTION_SCHEMA
+    elif provider == P.GOOGLE:
+        assert p["generationConfig"]["responseJsonSchema"] == EXTRACTION_SCHEMA
+    elif provider == P.BEDROCK:
+        js = p["outputConfig"]["textFormat"]["structure"]["jsonSchema"]
+        assert json.loads(js["schema"]) == EXTRACTION_SCHEMA
+    elif provider == P.OLLAMA:
+        assert p["format"] == EXTRACTION_SCHEMA
+    elif provider == P.LMSTUDIO:
+        rf = p["response_format"]
+        assert rf["type"] == "json_schema" and rf["json_schema"]["schema"] == EXTRACTION_SCHEMA
+    else:
+        pytest.fail(f"{provider} の形の固定を確かめていません")
+
+
+@pytest.mark.parametrize("provider", P.PROVIDERS)
+def test_ai_gets_only_one_image_and_the_prompt_no_tools(provider):
+    """AIに渡すのは画像1枚と指示文だけ。道具（ツール・Web・ファイル操作）は渡さない。"""
+    req = _build(provider)
+    assert not (_TOOL_KEYS & set(_all_keys(req.payload)))
+    body = json.dumps(req.payload, ensure_ascii=False)
+    assert body.count(base64.b64encode(PNG).decode()) == 1
+    assert len(req.payload.get("messages") or req.payload.get("input") or req.payload.get("contents")) == 1
+    assert endpoints.is_allowed_url(req.url)
+
+
+def test_schema_answer_still_validated():
+    # 形を固定していても、返答は必ず検証する（長すぎる・型違いは使わない）
+    with pytest.raises(ExtractionError):
+        P.extract_fields(P.OLLAMA, "gemma4:12b", "", PNG,
+                         send=lambda *a, **k: {"message": {"content": json.dumps({"title": "x" * 500})}})

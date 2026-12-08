@@ -140,6 +140,21 @@ EXTRACTION_PROMPT = """あなたは法律事務所の証拠整理を支援して
 
 EXTRACTION_KEYS = ("title", "author", "date", "purpose")
 
+# AIに返させる形（JSON スキーマ）。各社・ローカルの「決まった形で返す」機能に渡す。
+# 文字数の上限（maxLength）は各社で使えないことが多いので入れず、validate_extraction で確かめる。
+EXTRACTION_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "title": {"type": "string", "description": "文書のタイトル（標目）"},
+        "author": {"type": "string", "description": "作成者名"},
+        "date": {"type": "string", "description": "作成年月日（YYYY年M月D日）"},
+        "purpose": {"type": "string", "description": "立証趣旨（体言止め）"},
+    },
+    "required": list(EXTRACTION_KEYS),
+    "additionalProperties": False,
+}
+EXTRACTION_SCHEMA_NAME = "evidence_fields"
+
 # 各項目の文字数上限。これを超える返答は異常とみなして採用しない。
 _FIELD_MAX = {"title": 100, "author": 100, "date": 30, "purpose": 100}
 
