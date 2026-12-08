@@ -94,11 +94,17 @@ def _isolated(tmp_dir):
             KeyStore(use_os_vault=False))
 
 
+def _no_store():
+    """Store の試用の確認をしない（テストの Windows で本物の Store を呼ばない）。"""
+    from ltl_prep.store_license import StoreLicense
+    return StoreLicense(loader=lambda: None)
+
+
 @pytest.fixture
 def win(app, tmp_path_factory):
     from ltl_prep.gui.main_window import MainWindow
     settings, keys = _isolated(tmp_path_factory.mktemp("cfg"))
-    w = MainWindow(settings=settings, keys=keys)
+    w = MainWindow(settings=settings, keys=keys, store=_no_store())
     yield w
     w.runner.wait(5000)
     w.close()
@@ -277,7 +283,7 @@ def test_startup_makes_no_network_connection(app, monkeypatch, tmp_path):
     for p in ("ollama", "anthropic"):          # Ollama を選んでいても起動時には調べに行かない
         settings.provider = p
     settings.provider = "ollama"
-    w = MainWindow(settings=settings, keys=keys)
+    w = MainWindow(settings=settings, keys=keys, store=_no_store())
     w.show()
     for key in ("redact", "split", "stamp", "schedule", "rename", "settings", "about"):
         w.show_page(key)
@@ -1241,3 +1247,75 @@ def test_preview_share_setting_is_checked(win):
     assert s.preview_share == 45
     s.preview_share = 5
     assert s.preview_share == 20
+
+
+# --- Store の試用 ---------------------------------------------------------------
+
+class _FakeStore:
+    available = True
+
+    def __init__(self):
+        self.reads = 0
+        self.purchases = []
+
+    def read(self, done):
+        self.reads += 1
+
+    def watch(self, changed):
+        pass
+
+    def purchase(self, hwnd, done):
+        self.purchases.append(hwnd)
+
+
+def test_trial_shows_days_left_and_buy_button(app, tmp_path, _no_modal_dialogs):
+    from ltl_prep.gui.main_window import MainWindow
+    from ltl_prep.store_license import LicenseState
+    settings, keys = _isolated(tmp_path)
+    store = _FakeStore()
+    w = MainWindow(settings=settings, keys=keys, store=store)
+    assert store.reads == 1                       # 起動時に読む
+    w.license_read.emit(LicenseState("trial", 12))
+    assert w.license_label.text() == "試用版：残り 12 日"
+    assert not w.license_label.isHidden() and not w.buy_button.isHidden()
+    assert w.nav.isEnabled() and w.stack.isEnabled()
+    w.buy_button.click()
+    assert len(store.purchases) == 1 and not w.buy_button.isEnabled()
+    w.purchase_done.emit("purchased")             # 購入したら読み直す
+    assert store.reads == 2 and w.buy_button.isEnabled()
+    w.license_read.emit(LicenseState("full"))
+    assert w.license_label.isHidden() and w.buy_button.isHidden()
+    assert _no_modal_dialogs == []
+    w.close()
+    w.deleteLater()
+
+
+def test_expired_trial_locks_work_and_offers_purchase(app, tmp_path, _no_modal_dialogs):
+    from ltl_prep.gui.main_window import MainWindow
+    from ltl_prep.store_license import LicenseState
+    settings, keys = _isolated(tmp_path)
+    store = _FakeStore()
+    w = MainWindow(settings=settings, keys=keys, store=store)
+    w.license_read.emit(LicenseState("expired"))
+    assert not w.nav.isEnabled() and not w.stack.isEnabled()
+    assert not w.buy_button.isHidden()
+    assert len(_no_modal_dialogs) == 1 and "試用期間" in _no_modal_dialogs[0]
+    assert len(store.purchases) == 1              # 「はい」で購入の画面へ
+    w.license_read.emit(LicenseState("expired"))  # 同じ案内を何度も出さない
+    assert len(_no_modal_dialogs) == 1
+    w.license_read.emit(LicenseState("full"))     # 購入後は使える
+    assert w.nav.isEnabled() and w.stack.isEnabled()
+    w.close()
+    w.deleteLater()
+
+
+def test_unknown_license_keeps_app_usable(app, tmp_path, _no_modal_dialogs):
+    from ltl_prep.gui.main_window import MainWindow
+    from ltl_prep.store_license import LicenseState
+    settings, keys = _isolated(tmp_path)
+    w = MainWindow(settings=settings, keys=keys, store=_FakeStore())
+    w.license_read.emit(LicenseState("unknown"))
+    assert w.nav.isEnabled() and w.license_label.isHidden() and w.buy_button.isHidden()
+    w.close()
+    w.deleteLater()
+

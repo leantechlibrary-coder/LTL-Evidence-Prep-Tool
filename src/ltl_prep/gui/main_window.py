@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
-from PyQt6.QtCore import QSize, Qt
+from PyQt6.QtCore import QSize, Qt, QUrl, pyqtSignal
+from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWidgets import (
-    QHBoxLayout, QListWidget, QListWidgetItem, QMainWindow, QMessageBox,
-    QStackedWidget, QWidget,
+    QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMainWindow, QMessageBox,
+    QPushButton, QStackedWidget, QWidget,
 )
 
 from .. import __version__
 from ..credentials import KeyStore
+from ..store_license import STORE_PAGE_URL, LicenseState, StoreLicense, message_for
 from .settings_store import AppSettings
 from .pages.about import AboutPage
 from .pages.base import Page
@@ -44,7 +46,13 @@ NAV_LABELS = {
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, settings: AppSettings | None = None, keys: KeyStore | None = None):
+    # Store の結果は Store の作業用スレッドから届くので、シグナルで画面のスレッドに渡す
+    license_read = pyqtSignal(object)
+    license_changed = pyqtSignal()
+    purchase_done = pyqtSignal(str)
+
+    def __init__(self, settings: AppSettings | None = None, keys: KeyStore | None = None,
+                 store: StoreLicense | None = None):
         super().__init__()
         # 画面どうしで共有するもの。テストでは差し替える
         self.settings = settings if settings is not None else AppSettings()
@@ -90,6 +98,7 @@ class MainWindow(QMainWindow):
         self.nav.currentRowChanged.connect(self._on_nav)
         self.show_page("split")   # 墨消しは必要なときだけなので、起動時は分割を出す
         self.statusBar().showMessage(f"バージョン {__version__}")
+        self._setup_license(store if store is not None else StoreLicense())
 
     # --- 構築 ---
     def _add_page(self, key: str, page: Page) -> None:
@@ -123,6 +132,62 @@ class MainWindow(QMainWindow):
         """前の段階の出力を持って、次の画面へ移る。"""
         self.pages[key].accept_input(folder, schedule_file)
         self.show_page(key)
+
+    # --- Store の試用 ---
+    def _setup_license(self, store: StoreLicense) -> None:
+        self.store = store
+        self.license = LicenseState("unknown")
+        self._expired_notified = False
+        self.license_label = QLabel()
+        self.license_label.setObjectName("licenseLabel")
+        self.buy_button = QPushButton("購入する")
+        self.buy_button.clicked.connect(self.purchase)
+        self.statusBar().addPermanentWidget(self.license_label)
+        self.statusBar().addPermanentWidget(self.buy_button)
+        self.license_label.hide()
+        self.buy_button.hide()
+        self.license_read.connect(self.apply_license)
+        self.license_changed.connect(self.refresh_license)
+        self.purchase_done.connect(self._on_purchase_done)
+        if store.available:
+            store.watch(self.license_changed.emit)
+            self.refresh_license()
+
+    def refresh_license(self) -> None:
+        self.store.read(self.license_read.emit)
+
+    def apply_license(self, state: LicenseState) -> None:
+        """試用の状態を画面に出す。期限切れなら作業できないようにして購入を案内する。"""
+        self.license = state
+        text = message_for(state)
+        self.license_label.setText(text)
+        self.license_label.setVisible(bool(text))
+        self.buy_button.setVisible(state.kind in ("trial", "expired"))
+        locked = not state.usable
+        self.nav.setEnabled(not locked)
+        self.stack.setEnabled(not locked)
+        if locked and not self._expired_notified:
+            self._expired_notified = True
+            ans = QMessageBox.question(
+                self, APP_TITLE,
+                "無料の試用期間（30日）が終わりました。\n"
+                "続けて使うには、Microsoft Store で購入してください。今すぐ購入の画面を開きますか？")
+            if ans == QMessageBox.StandardButton.Yes:
+                self.purchase()
+        if not locked:
+            self._expired_notified = False
+
+    def purchase(self) -> None:
+        self.buy_button.setEnabled(False)
+        self.store.purchase(int(self.winId()), self.purchase_done.emit)
+
+    def _on_purchase_done(self, result: str) -> None:
+        self.buy_button.setEnabled(True)
+        if result == "purchased":
+            self.refresh_license()
+        elif result == "error":
+            # 購入の画面を出せなかったときは、Store アプリの商品ページを開く
+            QDesktopServices.openUrl(QUrl(STORE_PAGE_URL))
 
     # --- 処理中の扱い ---
     def _on_busy(self, _busy: bool) -> None:
