@@ -29,6 +29,8 @@ REQUIRED_FILES = (
     "_internal/ltl_prep/fonts/OFL.txt",
     "_internal/ltl_prep/licenses/LICENSE.txt",
     "_internal/ltl_prep/licenses/THIRDPARTY_LICENSES.txt",
+    "_internal/ltl_prep/guide/manual.txt",
+    "_internal/ltl_prep/guide/readme.txt",
     "_internal/ltl_prep/models/PP-OCRv6_det_small.onnx",
     "_internal/ltl_prep/models/PP-OCRv6_rec_small.onnx",
     "_internal/ltl_prep/models/MODEL_LICENSES.md",

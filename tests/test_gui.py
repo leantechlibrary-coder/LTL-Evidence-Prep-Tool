@@ -1213,6 +1213,39 @@ def test_about_shows_version_and_licenses(app, win):
     assert not page.run_button.isVisible()
 
 
+def test_about_shows_disclaimer_manual_and_readme(app, win):
+    """番号付与ツールの About と同じく、動作環境・免責事項・操作説明書・README を見られる。"""
+    from ltl_prep.gui.pages.about import DISCLAIMER, source_url
+    win.show()
+    win.show_page("about")
+    app.processEvents()
+    page = win.pages["about"]
+    assert page.tabs.tabText(0) == "動作環境・免責事項"
+    about = page._texts["about"].toPlainText()
+    for part in ("【動作環境】", "Windows 10 / 11 (64bit)", "【重要】", "【免責事項】", "現状有姿（AS IS）",
+                 "一切の責任を負いません", "【開発・販売】", "Lean Tech Library", "操作説明書・README"):
+        assert part in about, part
+    manual = page._texts["manual.txt"].toPlainText()
+    readme = page._texts["readme.txt"].toPlainText()
+    for part in ("墨消し", "PDF分割", "証拠番号付与", "証拠説明書", "ファイル名変換", "設定"):
+        assert part in manual, part
+    # README の差し込み欄は埋まっている
+    assert "{" not in readme and DISCLAIMER in readme and source_url() in readme
+
+
+def test_guide_mentions_only_buttons_that_exist():
+    """操作説明書に書いたボタン名が、画面のコードに実在する（名前を変えたら説明書も直す）。"""
+    import re
+    from importlib import resources
+    manual = (resources.files("ltl_prep") / "guide" / "manual.txt").read_text(encoding="utf-8")
+    code = "".join(p.read_text(encoding="utf-8")
+                   for p in (resources.files("ltl_prep") / "gui").rglob("*.py"))
+    for name in set(re.findall(r"「([^」]+)」", manual)):
+        if name.startswith(("2024", "甲", "R6", "_2", "束", "〇〇", "1 PDF")):
+            continue
+        assert name in code, name
+
+
 def test_about_reports_missing_license_file():
     from ltl_prep.gui.pages.about import read_license
     assert "見つかりません" in read_license("NO_SUCH_FILE.txt")

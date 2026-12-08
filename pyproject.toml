@@ -40,7 +40,7 @@ build-backend = "setuptools.build_meta"
 where = ["src"]
 
 [tool.setuptools.package-data]
-ltl_prep = ["fonts/*", "licenses/*", "models/*"]
+ltl_prep = ["fonts/*", "licenses/*", "models/*", "guide/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
