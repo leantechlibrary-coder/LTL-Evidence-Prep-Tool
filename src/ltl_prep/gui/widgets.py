@@ -5,11 +5,14 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtCore import QRectF, Qt, pyqtSignal
+from PyQt6.QtGui import QColor, QPainter
 from PyQt6.QtWidgets import (
-    QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton,
+    QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSplitter, QSplitterHandle,
     QVBoxLayout, QWidget,
 )
+
+from . import theme
 
 
 def primary_button(text: str) -> QPushButton:
@@ -143,3 +146,56 @@ class PathPicker(QWidget):
             e.acceptProposedAction()
         else:
             e.ignore()
+
+
+# --- 動かせる境界 ------------------------------------------------------------
+
+GRIP_WIDTH = 10
+GRIP_TIP = "ドラッグすると、左右の幅を変えられます"
+
+
+class GripHandle(QSplitterHandle):
+    """境界のつまみ。縦に並んだ点を描き、マウスを乗せると色が変わる。カーソルは左右の矢印。"""
+
+    def __init__(self, orientation, parent):
+        super().__init__(orientation, parent)
+        self._hover = False
+        self.setToolTip(GRIP_TIP)
+        self.setCursor(Qt.CursorShape.SplitHCursor if orientation == Qt.Orientation.Horizontal
+                       else Qt.CursorShape.SplitVCursor)
+
+    def enterEvent(self, e):  # noqa: N802
+        self._hover = True
+        self.update()
+        super().enterEvent(e)
+
+    def leaveEvent(self, e):  # noqa: N802
+        self._hover = False
+        self.update()
+        super().leaveEvent(e)
+
+    def paintEvent(self, e):  # noqa: N802
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.fillRect(self.rect(), QColor(theme.SELECTED_ROW if self._hover else theme.BG))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(theme.NAV_SELECTED if self._hover else theme.SUBTEXT))
+        r = 1.6
+        cx, cy = self.width() / 2, self.height() / 2
+        for i in range(-3, 4):   # 中央に点を7つ縦に並べる
+            if self.orientation() == Qt.Orientation.Horizontal:
+                p.drawEllipse(QRectF(cx - r, cy + i * 6 - r, 2 * r, 2 * r))
+            else:
+                p.drawEllipse(QRectF(cx + i * 6 - r, cy - r, 2 * r, 2 * r))
+        p.end()
+
+
+class GripSplitter(QSplitter):
+    """境界を動かせることが見て分かる QSplitter（つまみの点・ホバーの色・カーソル・ツールチップ）。"""
+
+    def __init__(self, orientation=Qt.Orientation.Horizontal, parent=None):
+        super().__init__(orientation, parent)
+        self.setHandleWidth(GRIP_WIDTH)
+
+    def createHandle(self):  # noqa: N802
+        return GripHandle(self.orientation(), self)

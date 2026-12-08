@@ -62,7 +62,7 @@ src/ltl_prep/
     widgets.py     # 共通部品（フォルダ選択欄・注意書き等）
     worker.py      # 別スレッドでの処理実行（同時に1件）
     thumbs.py      # PDFページの縮小表示（分割の画面）
-    preview.py     # PDFのプレビュー欄（証拠説明書の画面）
+    preview.py     # PDFのプレビュー欄（証拠説明書の画面。表との境界は GripSplitter で動かせ、幅の割合を覚える。既定45%）
     settings_store.py # 秘密でない設定（送り先・モデル名）
     pages/         # 4機能＋設定の画面（base.py が共通の枠）
 tests/
