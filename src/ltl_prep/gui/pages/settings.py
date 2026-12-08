@@ -253,7 +253,9 @@ class SettingsPage(Page):
             except BedrockKeyError as exc:
                 self.key_status.setText(f"設定済みのキーは使えません：{exc}")
                 return
-            self.key_status.setText(f"設定済み（リージョン {k.region}、有効期限 {describe_remaining(k.expires_at)}）")
+            text = f"設定済み（リージョン {k.region}、有効期限 {describe_remaining(k.expires_at)}）"
+            problem = providers.bedrock_region_problem(self.settings.model(p), k.region)
+            self.key_status.setText(text + ("\n" + problem if problem else ""))
             return
         self.key_status.setText("設定済み（このPCに保存）" if self.keys.is_saved(p) else "設定済み（アプリを閉じると消えます）")
 
@@ -266,6 +268,7 @@ class SettingsPage(Page):
             self.settings_error.show()
             return
         self.settings_error.hide()
+        self._show_key_status()   # モデル名の頭とキーのリージョンが合っているかを出し直す
         self.status_message.emit(f"モデルを {self.model_combo.currentText().strip()} にしました。")
         self.changed.emit()
 

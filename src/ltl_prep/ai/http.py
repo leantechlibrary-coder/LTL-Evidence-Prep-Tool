@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import re
 import ssl
 import urllib.error
 import urllib.request
@@ -20,7 +21,11 @@ MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 
 
 class ProviderError(Exception):
-    """通信・返答の失敗。メッセージは利用者に見せてよい文言。"""
+    """通信・返答の失敗。メッセージは利用者に見せてよい文言。
+
+    detail はAIサービスが返した理由の文（短く切り、キーらしきものは伏せたもの）。なければ空。
+    """
+    detail: str = ""
 
 
 class AuthError(ProviderError):
@@ -35,6 +40,50 @@ class RateLimitError(ProviderError):
     """呼び出し回数や利用枠の上限。"""
 
 
+class ServiceError(ProviderError):
+    """AIサービスが依頼を断った・サービス側で失敗した（HTTP の 400 や 500 など）。
+
+    status は HTTP の番号。メッセージにはサービスが返した理由（短く切ったもの）を含める。
+    """
+
+    def __init__(self, message: str, status: int):
+        super().__init__(message)
+        self.status = status
+
+
+class BadRequestError(ServiceError):
+    """依頼の中身が受け付けられなかった（HTTP 400 / 422）。"""
+
+
+# 理由の文に万一キーらしきものが入っていても見せない
+_SECRET_RE = re.compile(r"(bedrock-api-key-|ABSK|sk-|AIza)[A-Za-z0-9+/=_\-]{8,}")
+_DETAIL_MAX = 200
+
+
+def _service_detail(body: bytes) -> str:
+    """エラーの返事から、サービスが書いた理由の文を取り出す（なければ空）。"""
+    try:
+        obj = json.loads(body.decode("utf-8", errors="replace"))
+    except (json.JSONDecodeError, ValueError):
+        return ""
+    msg = ""
+    if isinstance(obj, dict):
+        err = obj.get("error")
+        if isinstance(err, dict):
+            msg = err.get("message") or ""
+        elif isinstance(err, str):
+            msg = err
+        msg = msg or obj.get("message") or obj.get("Message") or ""
+    elif isinstance(obj, list) and obj and isinstance(obj[0], dict):   # Google は配列で返すことがある
+        err = obj[0].get("error")
+        msg = err.get("message", "") if isinstance(err, dict) else ""
+    if not isinstance(msg, str):
+        return ""
+    msg = _SECRET_RE.sub("（伏せました）", " ".join(msg.split()))
+    msg = "".join(c for c in msg if c.isprintable())
+    return msg[:_DETAIL_MAX] + ("…" if len(msg) > _DETAIL_MAX else "")
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         raise ProviderError("通信先から別の宛先へ転送されたため中止しました。")
@@ -45,16 +94,25 @@ def _opener():
     return urllib.request.build_opener(urllib.request.HTTPSHandler(context=ctx), _NoRedirect())
 
 
-def _status_error(status: int) -> ProviderError:
+def _status_error(status: int, detail: str = "") -> ProviderError:
+    err = _status_error_bare(status, detail)
+    err.detail = detail
+    return err
+
+
+def _status_error_bare(status: int, detail: str) -> ProviderError:
     if status in (401, 403):
         return AuthError("APIキーが無効か、期限切れか、このモデルを使う権限がありません。")
     if status == 404:
         return ModelNotFoundError("モデルが見つかりません。設定画面でモデル名を確認してください。")
     if status == 429:
         return RateLimitError("利用回数の上限に達しました。しばらく待ってからやり直してください。")
+    why = f"：{detail}" if detail else ""
     if 500 <= status < 600:
-        return ProviderError(f"AIサービス側でエラーが起きました（HTTP {status}）。")
-    return ProviderError(f"AIサービスへの依頼が受け付けられませんでした（HTTP {status}）。")
+        return ServiceError(f"AIサービス側でエラーが起きました（HTTP {status}{why}）。", status)
+    if status in (400, 422):
+        return BadRequestError(f"AIサービスが依頼を受け付けませんでした（HTTP {status}{why}）。", status)
+    return ServiceError(f"AIサービスへの依頼が受け付けられませんでした（HTTP {status}{why}）。", status)
 
 
 def send_json(url: str, payload: dict | None, headers: dict, timeout: float, method: str = "POST") -> dict:
@@ -71,7 +129,11 @@ def send_json(url: str, payload: dict | None, headers: dict, timeout: float, met
         with _opener().open(req, timeout=timeout) as resp:
             body = resp.read(MAX_RESPONSE_BYTES + 1)
     except urllib.error.HTTPError as e:
-        raise _status_error(e.code) from None
+        try:
+            detail = _service_detail(e.read(16 * 1024))
+        except (OSError, http.client.HTTPException):
+            detail = ""
+        raise _status_error(e.code, detail) from None
     except urllib.error.URLError as e:
         raise ProviderError(f"AIサービスに接続できませんでした（{type(e.reason).__name__}）。") from None
     except TimeoutError:

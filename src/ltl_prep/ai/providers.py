@@ -85,6 +85,27 @@ def is_valid_model_name(provider: str, model: str) -> bool:
     return bool(_MODEL_RE.match(model or ""))
 
 
+# Bedrock の推論プロファイルの頭と、使えるリージョン（2026-12 の AWS の説明による。global は全リージョン）
+_BEDROCK_GEO = {
+    "us": ("us-", "ca-"),
+    "ca": ("ca-",),
+    "eu": ("eu-",),
+    "apac": ("ap-",),
+    "jp": ("ap-northeast-1", "ap-northeast-3"),
+    "au": ("ap-southeast-2", "ap-southeast-4"),
+}
+
+
+def bedrock_region_problem(model: str, region: str) -> str:
+    """モデル名の頭（us. / eu. / jp. など）がキーのリージョンで使えないとき、その説明を返す。合っていれば空。"""
+    geo = model.split(".", 1)[0] if "." in model else ""
+    allowed = _BEDROCK_GEO.get(geo)
+    if not allowed or region.startswith(allowed):
+        return ""
+    return (f"キーのリージョン（{region}）では、「{geo}.」で始まるモデル（{model}）は使えません。"
+            f"モデル名の頭を「global.」にするか、そのリージョンで発行したキーを使ってください。")
+
+
 @dataclass(frozen=True)
 class Request:
     url: str
@@ -155,6 +176,9 @@ def build_request(provider: str, model: str, key: str, png: bytes, prompt: str =
         )
     if provider == BEDROCK:
         k = parse_short_term_key(key)
+        problem = bedrock_region_problem(model, k.region)
+        if problem:
+            raise ValueError(problem)
         return Request(
             endpoints.BEDROCK_URL_TMPL.format(region=k.region, model=quote(model, safe="")),
             {"Authorization": f"Bearer {k.token}"},
@@ -224,7 +248,11 @@ def extract_text(provider: str, resp: dict) -> str:
         if provider == GOOGLE:
             return _first_text(resp["candidates"][0]["content"]["parts"])
         if provider == BEDROCK:
-            return _first_text(resp["output"]["message"]["content"])
+            content = resp["output"]["message"]["content"]
+            if resp.get("stopReason") == "max_tokens" and not any(
+                    isinstance(c, dict) and isinstance(c.get("text"), str) for c in content):
+                raise http.ProviderError("AIが考える途中で出力の上限に達し、返答がありませんでした。")
+            return _first_text(content)
         if provider == LMSTUDIO:
             text = resp["choices"][0]["message"]["content"]
             if not isinstance(text, str):

@@ -928,6 +928,22 @@ def test_schedule_ai_fills_and_reports(app, win, tmp_path, monkeypatch):
     assert page.cancel_button.isHidden()
 
 
+def test_schedule_ai_shows_service_reason(app, win, tmp_path, monkeypatch):
+    from ltl_prep.ai import batch, http
+    page = win.pages["schedule"]
+    page.accept_input(str(_numbered_folder(tmp_path)))
+
+    def fake_send(*a, **k):
+        raise http.ServiceError("AIサービス側でエラーが起きました（HTTP 503：overloaded）。", 503)
+    orig = batch.read_fields
+    monkeypatch.setattr(batch, "read_fields", lambda *a, **k: orig(*a, send=fake_send, **k))
+    assert page.start_ai([0, 1], "anthropic", "claude-sonnet-5-5", "k")
+    _wait_idle(app, win.runner)
+    assert page.cell(0, "remark") == "読み取り失敗（AIサービスのエラー）"
+    assert not page.error.isHidden() and "overloaded" in page.error.text()
+    assert page.error.text().count("overloaded") == 1   # 同じ理由は1回だけ
+
+
 def test_schedule_local_fills_empty_cells_and_marks_unsure(app, win, tmp_path, monkeypatch):
     from ltl_prep.core import schedule_local as sl
     page = win.pages["schedule"]

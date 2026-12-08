@@ -90,3 +90,32 @@ def test_cancel_between_items():
     res = batch.read_fields(["a.pdf", "b.pdf"], ANTHROPIC, "m", "k",
                             should_stop=lambda: next(flags), send=lambda *a, **k: _reply(), render=_render)
     assert res.cancelled and len(res.items) == 1
+
+
+def test_service_error_reason_is_kept():
+    def send(*a, **k):
+        raise http.ServiceError("AIサービス側でエラーが起きました（HTTP 500：overloaded）。", 500)
+    res = batch.read_fields(["a.pdf"], ANTHROPIC, "m", "k", send=send, render=_render)
+    assert res.items[0].error == "読み取り失敗（AIサービスのエラー）"
+    assert "overloaded" in res.items[0].detail
+
+
+def test_auth_stop_shows_service_reason():
+    def send(*a, **k):
+        e = http.AuthError("x")
+        e.detail = "You don't have access to the model with the specified model ID."
+        raise e
+    res = batch.read_fields(["a.pdf"], ANTHROPIC, "m", "k", send=send, render=_render)
+    assert "access to the model" in res.stopped and "権限" in res.stopped
+
+
+@pytest.mark.parametrize("exc", [http.AuthError("403"), http.BadRequestError("400", 400)])
+def test_bedrock_refusal_points_to_region(exc):
+    from test_ai import make_short_key
+
+    def send(*a, **k):
+        raise exc
+    res = batch.read_fields(["a.pdf"], BEDROCK, "global.anthropic.claude-sonnet-5-5", make_short_key("us-east-1"),
+                            send=send, render=_render)
+    text = res.stopped or res.items[0].detail
+    assert "us-east-1" in text and "リージョン" in text
