@@ -23,6 +23,7 @@ from ...ai import providers
 from ...ai.bedrock_key import BedrockKeyError, parse_short_term_key
 from ...credentials import STORABLE
 from ..settings_store import READ_AI, READ_OCR
+from .schedule import LOCAL_READ_NOTE
 from ..widgets import NoteBox, error_label, sub_label
 from ..worker import Job
 from .base import Page
@@ -187,7 +188,8 @@ class SettingsPage(Page):
             self.mode_note.setText("各PDFの1ページ目をAIで読み取ります。送り先・モデル・APIキーは下で設定します。")
         else:
             self.mode_note.setText("各PDFの1ページ目の文字（文字がなければこのPCの中のOCR）から下書きを作ります。"
-                                   "通信はしません。確かでない欄は黄色になります。")
+                                   "通信はしません。確かでない欄は黄色になります。\n"
+                                   + LOCAL_READ_NOTE)
 
     def provider(self) -> str:
         return self.provider_combo.currentData()
