@@ -32,7 +32,7 @@ from typing import List, Tuple, Optional
 
 import pymupdf  # PyMuPDF
 
-from ltl_prep.core import safepath
+from ltl_prep.core import pagebox, safepath
 from ltl_prep.core.kosho import normalize_alnum, parse_kosho
 
 
@@ -161,31 +161,58 @@ def stamp_evidence_number(page, text, font_size, font_color,
     )
 
 
-def verify_stamp(page, stamp_text, font_size,
-                 right_margin: float = 25, top_margin: float = 14) -> bool:
-    """刻印後のページについて「表示上の右上」に証拠番号が実在するかを検証する。
-
-    存在チェックのみだと、(a) 本文に同一文字列があると失敗を見逃す偽陽性、
-    (b) 位置・向きがずれた刻印の見逃し、の穴がある。本実装は stamp_evidence_number
-    と同じ計算で「表示座標系の刻印予定矩形」を求め、search_for の各ヒット（回転前
-    座標）を rotation_matrix で表示座標へ写像し、予定位置と重なるヒットが1つでも
-    あれば合格とする。同番号の打ち直し（新旧が重なる）は右上に番号がある事実で合格、
-    本文中の同一文字列だけでは不合格、位置ズレ刻印は不合格として検出できる。
-    """
-    hits = page.search_for(stamp_text)
-    if not hits:
-        return False
+def _expected_stamp_rect(page, stamp_text, font_size, right_margin, top_margin):
+    """刻印が入るはずの範囲（表示座標）。stamp_evidence_number と同じ計算に余白を足す。"""
     tw = stamp_text_length(stamp_text, font_size)  # 刻印と同一のフォント解決・幅計算
-    expected = pymupdf.Rect(
+    return pymupdf.Rect(
         page.rect.width - right_margin - tw, top_margin,
         page.rect.width - right_margin, top_margin + font_size
     ) + (-5, -5, 5, 5)
-    for h in hits:
-        disp = h * page.rotation_matrix  # 回転前座標 → 表示座標
-        disp.normalize()
-        if expected.intersects(disp):
+
+
+def verify_stamp(page, stamp_text, font_size,
+                 right_margin: float = 25, top_margin: float = 14) -> bool:
+    """刻印後のページについて「表示上の右上」に証拠番号が見える形で描かれているかを検証する。
+
+    ページ全体の文字検索（search_for）には頼らない。OCR済みのスキャンPDFでは、見えない文字層
+    （横幅の伸縮が極端・字形のないフォント等）に引きずられて、MuPDF の検索が正しく描かれた
+    刻印を見落とすことがある（2026-12-08、Opuさんの墨消し済みPDF「交通事故証明書」で発生）。
+    代わりに、ページに実際に描かれた文字の記録（get_texttrace）を見る:
+      - 見えない文字（描画モード3＝OCRの透明文字）と、透明度0の文字は数えない
+      - 各文字の位置を表示座標へ写し、刻印予定の範囲に入る文字だけを、描かれた順に集める
+      - 1つの描画のまとまり（span）の中、または範囲内の文字の並び全体に stamp_text があれば合格
+    本文の別の場所にある同じ文字列では合格しない。位置・向きがずれた刻印は不合格になる。
+    同番号の打ち直し（新旧が重なる）は、右上に番号があるので合格。
+    """
+    expected = _expected_stamp_rect(page, stamp_text, font_size, right_margin, top_margin)
+    rot = page.rotation_matrix   # 回転前座標 → 表示座標
+    try:
+        spans = page.get_texttrace()
+    except Exception:  # noqa: BLE001 — 読めない中身。検証できないものは不合格
+        return False
+    all_chars: List[str] = []
+    for span in spans:
+        if not isinstance(span, dict):
+            continue
+        if span.get("type") == 3 or not span.get("opacity", 1):   # 見えない文字
+            continue
+        inside: List[str] = []
+        for ch in span.get("chars", ()):
+            try:
+                uni, bbox = ch[0], pymupdf.Rect(ch[3])
+            except Exception:  # noqa: BLE001
+                continue
+            if uni < 0:
+                continue
+            r = bbox * rot
+            r.normalize()
+            c = pymupdf.Point((r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2)
+            if expected.contains(c):
+                inside.append(chr(uni))
+        if stamp_text in "".join(inside):
             return True
-    return False
+        all_chars.extend(inside)
+    return stamp_text in "".join(all_chars)
 
 
 # ---------------------------------------------------------------------------
@@ -376,18 +403,36 @@ def plan_stamps(folder: str, style: str = "num3",
 # 刻印実行（1ファイル単位。原本は読むだけ・出力は新ファイル）
 # ---------------------------------------------------------------------------
 
-def stamp_one(src: str, dst, stamp_text: str,
-              font_size: int = 16, font_color: Tuple[float, float, float] = (1, 0, 0),
-              rotate: int = 0, do_print: bool = True) -> None:
-    """src の1ページ目に stamp_text を刻印して dst へ新規保存し、刻印を位置検証する。
+def _flatten_first_page(doc) -> None:
+    """1ページ目の中身を、まとめて1つの図（Form XObject）として描き直す（見た目は変えない）。
 
-    rotate（0/90/180/270）が指定されれば、刻印より先に全ページへ一律で焼き込む
-    （横向き資料の上向き補正。1ファイル内で縦横混在する証拠には使わない運用）。
-    do_print=False なら刻印せず保存のみ（リネーム相当）。dst が既にあれば書かない。
-    パスワード付きPDFは扱わない。検証に失敗したら dst を消して RuntimeError を投げる
-    （不良出力を残さない）。
+    中身の描画の状態（座標変換・切り抜き・文字の設定など）が閉じていない・壊れているページでも、
+    後から足す刻印がその影響を受けないようにするための、2回目の刻印の前処理。注釈は先に
+    中身へ焼き込む（消えないように）。2ページ目以降には触れない。
     """
-    dst = Path(dst)
+    page = doc[0]
+    if page.first_annot is not None or page.first_widget is not None:
+        doc.bake(annots=True, widgets=True)
+    src = pymupdf.open()
+    try:
+        src.insert_pdf(doc, from_page=0, to_page=0)
+        src[0].set_rotation(0)            # 回転は描き直した後に元の値へ戻す（両方0にそろえて写す）
+        page = doc[0]
+        rot = page.rotation
+        page.set_rotation(0)
+        rect = page.rect
+        # 中身は新しい空のストリームに差し替える（元のストリームは他のページと共有されていることがある）
+        empty = doc.get_new_xref()
+        doc.update_object(empty, "<<>>")
+        doc.update_stream(empty, b" ")
+        doc.xref_set_key(page.xref, "Contents", f"{empty} 0 R")
+        page.show_pdf_page(rect, src, 0, keep_proportion=False)
+        page.set_rotation(rot)
+    finally:
+        src.close()
+
+
+def _stamped_bytes(src, stamp_text, font_size, font_color, rotate, do_print, flatten) -> bytes:
     with pymupdf.open(src) as doc:
         if doc.needs_pass or doc.is_encrypted:
             raise ValueError("パスワードで保護されたPDFのため処理できません。")
@@ -397,19 +442,48 @@ def stamp_one(src: str, dst, stamp_text: str,
             for pg in doc:
                 pg.set_rotation((pg.rotation + rotate) % 360)
         if do_print:
+            pagebox.fit_cropbox_to_mediabox(doc, 0)   # はみ出した CropBox だと刻印が用紙の外に入る
+            if flatten:
+                _flatten_first_page(doc)
             stamp_evidence_number(doc[0], stamp_text, font_size, font_color)
             subset_embedded_fonts(doc)  # 埋め込みフォントを実使用グリフへ削減
-        safepath.save_pdf_new(doc, dst)
+        return doc.tobytes()
 
-    if do_print:
-        with pymupdf.open(dst) as vdoc:
-            ok = verify_stamp(vdoc[0], stamp_text, font_size)
-        if not ok:
-            dst.unlink(missing_ok=True)
+
+def _stamp_ok(data: bytes, stamp_text, font_size) -> bool:
+    try:
+        with pymupdf.open(stream=data, filetype="pdf") as vdoc:
+            return verify_stamp(vdoc[0], stamp_text, font_size)
+    except Exception:  # noqa: BLE001 — 書いたものが読めなければ不合格
+        return False
+
+
+def stamp_one(src: str, dst, stamp_text: str,
+              font_size: int = 16, font_color: Tuple[float, float, float] = (1, 0, 0),
+              rotate: int = 0, do_print: bool = True) -> None:
+    """src の1ページ目に stamp_text を刻印して dst へ新規保存し、刻印を位置検証する。
+
+    rotate（0/90/180/270）が指定されれば、刻印より先に全ページへ一律で焼き込む
+    （横向き資料の上向き補正。1ファイル内で縦横混在する証拠には使わない運用）。
+    do_print=False なら刻印せず保存のみ（リネーム相当）。dst が既にあれば書かない。
+    パスワード付きPDFは扱わない。
+
+    刻印はメモリ上で作って検証し、通ったものだけを書く（不良出力を残さない）。
+    1回目の検証に通らなければ、1ページ目の中身を1つの図にまとめて描き直してから
+    刻印し直す（_flatten_first_page。中身の描画の状態が壊れたPDFでも押せるように）。
+    それでも通らなければ RuntimeError。
+    """
+    dst = Path(dst)
+    data = _stamped_bytes(src, stamp_text, font_size, font_color, rotate, do_print, flatten=False)
+    if do_print and not _stamp_ok(data, stamp_text, font_size):
+        data = _stamped_bytes(src, stamp_text, font_size, font_color, rotate, do_print, flatten=True)
+        if not _stamp_ok(data, stamp_text, font_size):
             raise RuntimeError(
                 f"刻印した証拠番号「{stamp_text}」が出力PDFの右上から"
                 f"検出できませんでした（押印に失敗した可能性があります）"
             )
+    with safepath.open_new(dst) as f:
+        f.write(data)
 
 
 OUTPUT_SUFFIX = "_番号付"

@@ -198,7 +198,7 @@ def redact_pdf(src: str, boxes) -> RedactResult:
 
 # --- 画面用：1ページを大きく描く ------------------------------------------------
 
-MAX_VIEW_WIDTH = 2000   # 画面に出す画像の幅の上限（画素）
+MAX_VIEW_WIDTH = 3200   # 画面に出す画像の幅の上限（画素）。拡大して細部を読むため（A4 を約400%まで）
 
 
 def render_page(src: str, page_no: int, width: int) -> tuple[int, int, int, bytes]:
