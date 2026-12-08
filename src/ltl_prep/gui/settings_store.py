@@ -18,6 +18,10 @@ APP = "LTL-Evidence-Prep"
 READ_OCR, READ_AI = "ocr", "ai"
 READ_MODES = (READ_OCR, READ_AI)
 
+# 証拠説明書の画面で、PDFプレビューが占める幅の割合（%）。既定は広め（PDFを大きく見せる）
+PREVIEW_SHARE_DEFAULT = 45
+PREVIEW_SHARE_MIN, PREVIEW_SHARE_MAX = 20, 80
+
 
 class AppSettings:
     def __init__(self, qsettings: QSettings | None = None):
@@ -35,6 +39,20 @@ class AppSettings:
             raise ValueError(f"未対応の読み取り方です: {value}")
         self.q.setValue("read/mode", value)
         self.q.sync()
+
+    # --- 証拠説明書の画面のプレビューの幅 ---
+    @property
+    def preview_share(self) -> int:
+        try:
+            v = int(self.q.value("schedule/preview_share", PREVIEW_SHARE_DEFAULT))
+        except (TypeError, ValueError):
+            return PREVIEW_SHARE_DEFAULT
+        return v if PREVIEW_SHARE_MIN <= v <= PREVIEW_SHARE_MAX else PREVIEW_SHARE_DEFAULT
+
+    @preview_share.setter
+    def preview_share(self, value: int) -> None:
+        # 境界のドラッグ中に何度も呼ばれるので、ここではディスクへの書き出しを急がない（QSettings が後でまとめて書く）
+        self.q.setValue("schedule/preview_share", max(PREVIEW_SHARE_MIN, min(int(value), PREVIEW_SHARE_MAX)))
 
     # --- 送り先 ---
     @property

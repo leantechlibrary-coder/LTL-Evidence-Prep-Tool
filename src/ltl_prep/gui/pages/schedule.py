@@ -18,16 +18,16 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QBrush, QColor, QImage, QPixmap
 from PyQt6.QtWidgets import (
     QAbstractItemView, QDialog, QDialogButtonBox, QHBoxLayout, QHeaderView, QLabel,
-    QListWidget, QListWidgetItem, QMessageBox, QPushButton, QSplitter, QTableWidget,
+    QListWidget, QListWidgetItem, QMessageBox, QPushButton, QTableWidget,
     QTableWidgetItem, QVBoxLayout,
 )
 
 from ...ai import batch, providers
 from ...core import safepath, schedule, schedule_local, split
 from .. import theme
-from ..settings_store import READ_AI
+from ..settings_store import PREVIEW_SHARE_DEFAULT, READ_AI
 from ..preview import PdfPreview
-from ..widgets import NoteBox, PathPicker, sub_label
+from ..widgets import GripSplitter, NoteBox, PathPicker, sub_label
 from ..worker import Job
 from .base import Page
 
@@ -164,13 +164,15 @@ class SchedulePage(Page):
 
         # 表の右に、選んだ行のPDFを出す（手入力しながら証拠を見るため）
         self.preview = PdfPreview()
-        self.splitter = QSplitter(Qt.Orientation.Horizontal)
+        # 境界は動かせる（つまみの点・カーソル・ホバーの色で示す）。幅の割合は次回も使う
+        self.splitter = GripSplitter(Qt.Orientation.Horizontal)
         self.splitter.setChildrenCollapsible(False)
         self.splitter.addWidget(self.table)
         self.splitter.addWidget(self.preview)
         self.splitter.setStretchFactor(0, 1)
         self.splitter.setStretchFactor(1, 0)
-        self.splitter.setSizes([700, 320])
+        self._splitter_placed = False
+        self.splitter.splitterMoved.connect(self._remember_preview_share)
         self.body.addWidget(self.splitter, 1)
 
         self.body.addWidget(sub_label(
@@ -195,6 +197,21 @@ class SchedulePage(Page):
     def showEvent(self, e):  # noqa: N802 — 設定画面から戻ったときに表示を合わせる
         self.refresh_destination()
         super().showEvent(e)
+        if not self._splitter_placed:
+            self._splitter_placed = True
+            self.place_splitter()
+
+    def place_splitter(self) -> None:
+        """プレビューの幅を、覚えている割合（既定は広め）にする。PDFは欄の幅に合わせて描くので、広いほど大きく見える。"""
+        share = self.settings.preview_share if self.settings is not None else PREVIEW_SHARE_DEFAULT
+        total = max(sum(self.splitter.sizes()), self.splitter.width(), 1)
+        right = round(total * share / 100)
+        self.splitter.setSizes([total - right, right])
+
+    def _remember_preview_share(self, *_):
+        sizes = self.splitter.sizes()
+        if self.settings is not None and sum(sizes) > 0 and self.preview.isVisible():
+            self.settings.preview_share = round(sizes[1] * 100 / sum(sizes))
 
     # --- 読み込み ---
     def _on_folder_changed(self, folder: str) -> None:

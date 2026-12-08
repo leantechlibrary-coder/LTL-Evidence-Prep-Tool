@@ -1210,3 +1210,34 @@ def test_about_shows_version_and_licenses(app, win):
 def test_about_reports_missing_license_file():
     from ltl_prep.gui.pages.about import read_license
     assert "見つかりません" in read_license("NO_SUCH_FILE.txt")
+
+
+def test_schedule_preview_is_wide_and_remembered(app, win, tmp_path):
+    from ltl_prep.gui.settings_store import PREVIEW_SHARE_DEFAULT
+    from ltl_prep.gui.widgets import GRIP_TIP, GripHandle
+    page = win.pages["schedule"]
+    win.resize(1200, 700)
+    win.show()
+    win.show_page("schedule")
+    app.processEvents()
+    sizes = page.splitter.sizes()
+    assert abs(sizes[1] * 100 / sum(sizes) - PREVIEW_SHARE_DEFAULT) <= 2   # 既定は広め
+    handle = page.splitter.handle(1)
+    assert isinstance(handle, GripHandle) and handle.toolTip() == GRIP_TIP
+    from PyQt6.QtCore import Qt
+    assert handle.cursor().shape() == Qt.CursorShape.SplitHCursor
+    # 動かした割合を覚える
+    total = sum(sizes)
+    page.splitter.setSizes([total - total * 30 // 100, total * 30 // 100])
+    page._remember_preview_share()
+    assert 28 <= win.settings.preview_share <= 32
+
+
+def test_preview_share_setting_is_checked(win):
+    s = win.settings
+    s.q.setValue("schedule/preview_share", "abc")
+    assert s.preview_share == 45
+    s.q.setValue("schedule/preview_share", 99)
+    assert s.preview_share == 45
+    s.preview_share = 5
+    assert s.preview_share == 20
