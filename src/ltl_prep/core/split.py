@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pymupdf
 
-from ltl_prep.core import safepath
+from ltl_prep.core import pagebox, safepath
 
 
 
@@ -144,7 +144,7 @@ def render_page(src: str, index: int, width: int) -> tuple[int, int, int, int, b
         if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index < doc.page_count:
             raise ValueError(f"ページの範囲外です: {index!r}（全{doc.page_count}ページ）")
         page = doc[index]
-        zoom = width / page.rect.width if page.rect.width > 0 else 1.0
+        zoom = pagebox.view_zoom(page.rect, width)
         pix = page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), alpha=False, colorspace=pymupdf.csRGB)
         return doc.page_count, pix.width, pix.height, pix.stride, bytes(pix.samples)
 
@@ -161,7 +161,8 @@ def iter_thumbnails(src: str, width: int, should_stop=lambda: False):
         for i, page in enumerate(doc):
             if should_stop():
                 return
-            zoom = width / page.rect.width if page.rect.width > 0 else 1.0
+            # 縮小表示は全ページ分を持つので、1ページは幅の2倍の高さ相当までに抑える
+            zoom = pagebox.view_zoom(page.rect, width, max_pixels=width * width * 2)
             pix = page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), alpha=False,
                                   colorspace=pymupdf.csRGB)
             yield i, pix.width, pix.height, pix.stride, bytes(pix.samples)

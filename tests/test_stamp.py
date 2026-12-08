@@ -434,3 +434,25 @@ def test_execute_refuses_duplicate_out_names(tmp_path):
     plan = ST.plan_stamps(str(tmp_path))["plan"]
     res = ST.execute_stamps(plan, str(tmp_path), do_print=False)
     assert len(res["failed"]) == 2 and len(res["files"]) == 1
+
+
+def test_annotation_over_stamp_is_baked_so_stamp_shows(tmp_path):
+    """右上に白い四角の注釈があっても、刻印が見える（レビュー H6）。"""
+    import pymupdf
+    from ltl_prep.core import stamp as ST
+    src = tmp_path / "a.pdf"
+    doc = pymupdf.open()
+    p = doc.new_page(width=595, height=842)
+    a = p.add_rect_annot(pymupdf.Rect(395, 0, 595, 80))
+    a.set_colors(stroke=(1, 1, 1), fill=(1, 1, 1))
+    a.update()
+    doc.save(str(src)); doc.close()
+    dst = tmp_path / "out.pdf"
+    ST.stamp_one(str(src), dst, "甲001")
+    with pymupdf.open(str(dst)) as out:
+        page = out[0]
+        assert page.first_annot is None
+        pix = page.get_pixmap(clip=pymupdf.Rect(395, 0, 595, 80), annots=True)
+        red = sum(1 for i in range(0, len(pix.samples), pix.n)
+                  if pix.samples[i] > 200 and pix.samples[i + 1] < 80 and pix.samples[i + 2] < 80)
+        assert red > 20

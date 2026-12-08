@@ -40,10 +40,19 @@ def normalize_alnum(text: str) -> str:
 
 # 枝番区切りのゆらぎ: ハイフン各種 / 長音 / の。'-' は先頭に置く。
 _BRANCH_SEP = "-ー‐−–—－の"
+# 桁数の上限。本番号は6桁、枝番は3桁まで（Python は4300桁を超える数字を int にできず、
+# 巨大な数は範囲の展開でメモリを使い切るため。レビュー M1・M2）
+MAX_NUMBER_DIGITS = 6
+MAX_BRANCH_DIGITS = 3
+MAX_BRANCH_SPAN = 999      # 範囲表記（甲1-1~n）で束ねる枝番の数の上限
+_NUM = r"0*([0-9]{1,6})(?![0-9])"
+# 枝番の後ろに「年」「月」「日」や「/」「.数字」が続くものは日付の一部なので枝番にしない
+# （「甲1-2023年12月1日付契約書」の 2023 を枝番と読まない。レビュー M7）
+_BRANCH = r"0*([0-9]{1,3})(?![0-9年月日/／]|\.[0-9]|[.．][0-9])"
 # 種別 + 記号(A-Z) + (第) + 本番号 + (号証) + (枝番区切り + 枝番)
 _KOSHO_RE = re.compile(
-    r"^\s*([甲乙丙丁])\s*([A-Za-z]?)\s*(?:第)?\s*0*([0-9]+)\s*(?:号証)?"
-    r"(?:\s*[" + _BRANCH_SEP + r"]\s*0*([0-9]+))?"
+    r"^\s*([甲乙丙丁])\s*([A-Za-z]?)\s*(?:第)?\s*" + _NUM + r"\s*(?:号証)?"
+    r"(?:\s*[" + _BRANCH_SEP + r"]\s*" + _BRANCH + r")?"
 )
 # 範囲枝番（甲001-1~20 等）は未対応。検出したら拾わない。
 _RANGE_MARK = ("~", "〜", "～")
@@ -99,9 +108,9 @@ def parse_kosho(text: str) -> Kosho | None:
 
 # 範囲表記（甲001-1~2 等）。枝番区切り＋チルダ各種。標目は号証セルに含めない前提。
 _RANGE_RE = re.compile(
-    r"^\s*([甲乙丙丁])\s*([A-Za-z]?)\s*(?:第)?\s*0*([0-9]+)\s*(?:号証)?"
-    r"\s*[" + _BRANCH_SEP + r"]\s*0*([0-9]+)"      # lo 枝番
-    r"\s*[~〜～]\s*0*([0-9]*)"                        # ~ hi 枝番（空＝開いた表記）
+    r"^\s*([甲乙丙丁])\s*([A-Za-z]?)\s*(?:第)?\s*" + _NUM + r"\s*(?:号証)?"
+    r"\s*[" + _BRANCH_SEP + r"]\s*0*([0-9]{1,9})(?![0-9])"      # lo 枝番
+    r"\s*[~〜～]\s*0*([0-9]{0,9})(?![0-9])"                        # ~ hi 枝番（空＝開いた表記）
 )
 
 
@@ -119,10 +128,21 @@ class KoshoRange:
     def open_ended(self) -> bool:
         return self.hi is None
 
+    @property
+    def too_wide(self) -> bool:
+        """束ねる枝番が多すぎる・逆順（hi < lo）・枝番が4桁以上。展開せずに要確認にする。"""
+        if self.lo >= 10 ** MAX_BRANCH_DIGITS:
+            return True
+        if self.hi is None:
+            return False
+        return self.hi < self.lo or self.hi - self.lo + 1 > MAX_BRANCH_SPAN
+
     def branch_keys(self) -> list[tuple[str, str, int, int | None]]:
         """閉じた範囲の枝番キー列（lo..hi）。開いた表記では使わない。"""
         if self.hi is None:
             return []
+        if self.too_wide:
+            raise ValueError("枝番の範囲が広すぎます。")
         return [(self.seibetsu, self.kigou, self.number, b)
                 for b in range(self.lo, self.hi + 1)]
 

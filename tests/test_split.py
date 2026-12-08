@@ -155,3 +155,12 @@ def test_render_page_broken_file(tmp_path):
     src.write_bytes(b"not a pdf")
     with pytest.raises(ValueError):
         split.render_page(str(src), 0, 300)
+
+
+def test_view_zoom_caps_pixels():
+    """細長いページでも1ページの画素数に上限がある（レビュー M3）。"""
+    import pymupdf
+    from ltl_prep.core import pagebox
+    z = pagebox.view_zoom(pymupdf.Rect(0, 0, 100, 14400), 600)
+    assert 100 * z * 14400 * z <= pagebox.MAX_VIEW_PIXELS + 1
+    assert pagebox.view_zoom(pymupdf.Rect(0, 0, 595, 842), 600) == 600 / 595

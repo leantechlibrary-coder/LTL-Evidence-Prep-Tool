@@ -450,9 +450,25 @@ def _stamped_bytes(src, stamp_text, font_size, font_color, rotate, do_print, fla
         return doc.tobytes()
 
 
+def stamp_covered(page, stamp_text, font_size) -> bool:
+    """刻印の位置に注釈・フォームが重なっているか。注釈は中身の上に描かれるので、
+    不透明な注釈（受付印・白い四角・付箋など）があると刻印が隠れる（レビュー H6）。"""
+    expected = _expected_stamp_rect(page, stamp_text, font_size, 25, 14)
+    rot = page.rotation_matrix
+    for a in list(page.annots()) + list(page.widgets()):
+        r = pymupdf.Rect(a.rect)
+        shown = r * rot
+        shown.normalize()
+        if r.intersects(expected) or shown.intersects(expected):
+            return True
+    return False
+
+
 def _stamp_ok(data: bytes, stamp_text, font_size) -> bool:
     try:
         with pymupdf.open(stream=data, filetype="pdf") as vdoc:
+            if stamp_covered(vdoc[0], stamp_text, font_size):
+                return False   # 2回目は注釈を中身に焼き込んでから刻印する
             return verify_stamp(vdoc[0], stamp_text, font_size)
     except Exception:  # noqa: BLE001 — 書いたものが読めなければ不合格
         return False

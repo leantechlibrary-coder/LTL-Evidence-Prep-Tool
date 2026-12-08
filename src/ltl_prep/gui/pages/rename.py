@@ -183,7 +183,16 @@ class RenamePage(Page):
                 self.summary.setText("")
             self.refresh()
             return
-        self.plans = rename.build_plan(folder, records)
+        try:
+            self.plans = rename.build_plan(folder, records)
+        except Exception as exc:  # noqa: BLE001 — 入力のたびに呼ぶので、ここで落とさない
+            self.plans = []
+            self.table.setRowCount(0)
+            self.summary.setText("")
+            msg = str(exc) if isinstance(exc, (ValueError, OSError)) else type(exc).__name__
+            self.show_error(f"変換の予定を作れませんでした：{msg}")
+            self.refresh()
+            return
         self._fill_table()
         self.refresh()
 

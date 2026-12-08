@@ -245,3 +245,38 @@ def test_same_kosho_without_record_lists_all_files(tmp_path):
     plans = rename.build_plan(str(tmp_path), [])
     assert sorted(p.current_name for p in plans if p.status == rename.STATUS_NOT_IN_TEMPLATE) == \
         ["甲001.pdf", "甲第1号証.pdf"]
+
+
+def test_huge_numbers_do_not_crash_or_explode(tmp_path):
+    """5000桁の号証・1億件の範囲で落ちない・固まらない（レビュー M1・M2）。"""
+    from ltl_prep.core.kosho import parse_cell, parse_kosho
+    assert parse_kosho("甲" + "1" * 5000) is None
+    assert parse_cell("甲" + "1" * 5000 + "\t契約書") is None
+    plans = rename.build_plan(str(tmp_path), [("甲2-1~30000000", "束"), ("甲3-5~2", "逆")])
+    assert [p.status for p in plans] == [rename.STATUS_NO_PDF, rename.STATUS_NO_PDF]
+    assert "広すぎる" in plans[0].current_name
+
+
+def test_date_after_hyphen_is_not_branch():
+    """「甲1-2023年…」の 2023、「甲3 の10月分…」の 10 を枝番と読まない（レビュー M7）。"""
+    from ltl_prep.core.kosho import parse_kosho
+    k = parse_kosho("甲1-2023年12月1日付契約書")
+    assert (k.number, k.branch) == (1, None)
+    k = parse_kosho("甲3 の10月分請求書")
+    assert (k.number, k.branch) == (3, None)
+    assert parse_kosho("甲003-2 領収書").branch == 2
+    assert parse_kosho("甲003-2.pdf").branch == 2
+    assert parse_kosho("甲第3号証の12").branch == 12
+
+
+def test_xlsx_with_huge_declared_range_reads_quickly(tmp_path):
+    """A1 と XFD1048576 にだけ値がある xlsx でもメモリを使い切らない（レビュー H5）。"""
+    import openpyxl
+    from ltl_prep.core import rename_input
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws["A1"] = "号証"; ws["B1"] = "標目"; ws["A2"] = "甲1"; ws["B2"] = "契約書"
+    ws["XFD1048576"] = "x"
+    path = tmp_path / "bomb.xlsx"
+    wb.save(path)
+    assert rename_input.read_records(str(path)) == [("甲1", "契約書")]

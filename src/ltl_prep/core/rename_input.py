@@ -39,8 +39,8 @@ _SEIBETSU = ("甲", "乙", "丙", "丁")
 # "2024年契約書" のような標目を番号と誤認しないようにする。
 _BRANCH_SEP = "-ー‐−–—－の"
 _NUMCELL_RE = re.compile(
-    r"^\s*[A-Za-z]?\s*(?:第)?\s*[0-9]+\s*(?:号証)?"
-    r"(?:\s*[" + _BRANCH_SEP + r"]\s*[0-9]+(?:\s*[~〜～]\s*[0-9]*)?)?\s*$"
+    r"^\s*[A-Za-z]?\s*(?:第)?\s*[0-9]{1,9}\s*(?:号証)?"
+    r"(?:\s*[" + _BRANCH_SEP + r"]\s*[0-9]{1,9}(?:\s*[~〜～]\s*[0-9]{0,9})?)?\s*$"
 )
 
 
@@ -201,12 +201,29 @@ def _grid_to_records(grid: Grid) -> list[tuple[str, str]]:
 
 # ---- 各形式 → グリッド ----
 
+# 読む範囲の上限。証拠説明書は数百行・数列なので十分。シートが宣言する範囲（XFD1048576 など）
+# まで空のセルを作ってメモリを使い切るのを防ぐ（レビュー H5）
+MAX_GRID_ROWS = 2000
+MAX_GRID_COLS = 50
+_MAX_ZIP_TOTAL = 200 * 1024 * 1024   # xlsx の展開後の大きさの合計の上限
+
+
 def _xlsx_grid(path: str) -> Grid:
+    import zipfile
+
     import openpyxl  # 遅延import（GUI/paste経路には不要）
+    with zipfile.ZipFile(path) as z:
+        if sum(i.file_size for i in z.infolist()) > _MAX_ZIP_TOTAL:
+            raise ValueError("ファイルが大きすぎるため読み込めません。")
     wb = openpyxl.load_workbook(path, data_only=True, read_only=True)
     try:
         ws = wb.active
-        return [[_cell(v) for v in row] for row in ws.iter_rows(values_only=True)]
+        rows = ws.iter_rows(min_row=1, max_row=MAX_GRID_ROWS, min_col=1, max_col=MAX_GRID_COLS,
+                            values_only=True)
+        grid = [[_cell(v) for v in row] for row in rows]
+        while grid and not any(grid[-1]):   # 宣言だけの空の行を落とす
+            grid.pop()
+        return grid
     finally:
         wb.close()
 
@@ -217,12 +234,17 @@ def _csv_grid(path: str) -> Grid:
     for enc in ("utf-8-sig", "cp932"):
         try:
             with open(path, newline="", encoding=enc) as f:
-                return [[_cell(c) for c in row] for row in csv.reader(f)]
+                return _csv_rows(csv.reader(f))
         except UnicodeDecodeError:
             continue
     # 最後の砦：置換読みで壊さず通す
     with open(path, newline="", encoding="utf-8", errors="replace") as f:
-        return [[_cell(c) for c in row] for row in csv.reader(f)]
+        return _csv_rows(csv.reader(f))
+
+
+def _csv_rows(reader) -> Grid:
+    import itertools
+    return [[_cell(c) for c in row[:MAX_GRID_COLS]] for row in itertools.islice(reader, MAX_GRID_ROWS)]
 
 
 def _docx_grid(path: str) -> Grid:

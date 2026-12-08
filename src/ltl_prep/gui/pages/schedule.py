@@ -226,6 +226,14 @@ class SchedulePage(Page):
     def _on_folder_changed(self, folder: str) -> None:
         if self._loading:
             return
+        if self._is_busy():
+            self.show_error("読み取りが終わってから、フォルダを替えてください。")
+            self._loading = True
+            try:
+                self.folder.set_path(self._loaded_folder) if self._loaded_folder else self.folder.clear()
+            finally:
+                self._loading = False
+            return
         if self._dirty and folder != self._loaded_folder:
             ans = QMessageBox.question(
                 self, "証拠説明書",
@@ -265,7 +273,22 @@ class SchedulePage(Page):
         self._update_ai_button()
         self.refresh()
 
+    def set_busy(self, busy: bool) -> None:
+        super().set_busy(busy)
+        # 読み取り中にフォルダを替えると、結果を返す先の行がなくなる（レビュー H4）
+        self.folder.setEnabled(not busy)
+
+    def _is_busy(self) -> bool:
+        return self.runner is not None and self.runner.busy
+
+    def _rows_by_path(self) -> dict[str, int]:
+        """今の表の、PDFのパス→行番号。結果は開始時の行番号ではなくパスで戻す。"""
+        return {self.row_path(r): r for r in range(self.table.rowCount())}
+
     def accept_input(self, folder: str, schedule_file: str = "") -> None:
+        if self._is_busy():
+            self.show_error("読み取りが終わってから、フォルダを替えてください。")
+            return
         if self.folder.path() and Path(folder) == Path(self.folder.path()):
             self._on_folder_changed(self.folder.path())
         else:
@@ -412,7 +435,7 @@ class SchedulePage(Page):
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.DoubleClicked
                                    | QAbstractItemView.EditTrigger.EditKeyPressed
                                    | QAbstractItemView.EditTrigger.AnyKeyPressed)
-        by_path = {self.row_path(r): r for r in self._ai_rows}
+        by_path = self._rows_by_path()
         ok = failed = 0
         reasons = []   # 読み取れなかった詳しい理由（同じものは1回だけ）
         for item in res.items:
@@ -472,7 +495,7 @@ class SchedulePage(Page):
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.DoubleClicked
                                    | QAbstractItemView.EditTrigger.EditKeyPressed
                                    | QAbstractItemView.EditTrigger.AnyKeyPressed)
-        by_path = {self.row_path(r): r for r in self._ai_rows}
+        by_path = self._rows_by_path()
         filled = unsure = failed = 0
         self._filling = True
         try:

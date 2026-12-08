@@ -133,6 +133,12 @@ def build_plan(folder: str, records: list[tuple[str, str]]) -> list[Plan]:
                 continue
             seen_record_keys.add(rkey)
 
+            if kr.too_wide:
+                plans.append(Plan(STATUS_NO_PDF, None, hyoumoku, None,
+                                  f"{kr.seibetsu}{kr.kigou}{kr.number:03d}-{kr.lo}~{kr.hi or ''}"
+                                  "（枝番の範囲が広すぎるか逆順です。確かめてください）", None))
+                continue
+
             if kr.open_ended:
                 # 開いた表記＝lo以降の存在分をすべて束ねる（飛び番フォールバックの出口）
                 ordered = _collect_open_branches(pdf_map, kr)
@@ -153,7 +159,8 @@ def build_plan(folder: str, records: list[tuple[str, str]]) -> list[Plan]:
 
             if not ordered or missing:
                 # 束が空 or 一部欠落 → 警告。結合しない（証拠の取りこぼし防止）。
-                note = label if not missing else f"{label}（欠番: {','.join(map(str, missing))}）"
+                shown = ",".join(map(str, missing[:10])) + (f" ほか{len(missing) - 10}件" if len(missing) > 10 else "")
+                note = label if not missing else f"{label}（欠番: {shown}）"
                 plans.append(Plan(STATUS_NO_PDF, None, hyoumoku, None, note, None))
                 continue
 

@@ -8,7 +8,7 @@ from __future__ import annotations
 import sys
 
 from PyQt6.QtGui import QFont, QFontDatabase
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtWidgets import QApplication, QMessageBox
 
 from . import theme
 from .main_window import APP_TITLE, MainWindow
@@ -25,6 +25,35 @@ def _pick_font() -> QFont:
     return f
 
 
+_in_hook = False
+
+
+def _excepthook(exc_type, exc, tb) -> None:
+    """画面側の処理で想定外の例外が出ても、アプリを止めずに知らせる。
+
+    PyQt6 は sys.excepthook が既定のままだと、スロットの中の例外でプロセスを止める
+    （表に入力した内容が消える）。中身（パスなど）は出さず、種類だけを見せる。
+    """
+    global _in_hook
+    sys.__excepthook__(exc_type, exc, tb)
+    if _in_hook or issubclass(exc_type, (KeyboardInterrupt, SystemExit)):
+        return
+    _in_hook = True
+    try:
+        if QApplication.instance() is not None:
+            QMessageBox.warning(None, APP_TITLE,
+                                f"予期しないエラーが発生しました（{exc_type.__name__}）。\n"
+                                "直前の操作は完了していない可能性があります。入力した内容は残っています。")
+    except Exception:  # noqa: BLE001 — 知らせる処理で落ちないように
+        pass
+    finally:
+        _in_hook = False
+
+
+def install_excepthook() -> None:
+    sys.excepthook = _excepthook
+
+
 def create_app(argv: list[str] | None = None) -> QApplication:
     app = QApplication.instance() or QApplication(argv if argv is not None else sys.argv)
     app.setApplicationName(APP_TITLE)
@@ -37,6 +66,7 @@ def create_app(argv: list[str] | None = None) -> QApplication:
 
 def main() -> int:
     app = create_app()
+    install_excepthook()
     win = MainWindow()
     win.show()
     return app.exec()

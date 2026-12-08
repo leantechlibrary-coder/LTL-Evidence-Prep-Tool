@@ -26,7 +26,7 @@ from pathlib import Path
 
 import pymupdf
 
-from ltl_prep.core import safepath
+from ltl_prep.core import pagebox, safepath
 
 OUTPUT_SUFFIX = "_墨消し"
 RASTER_DPI = 300          # 墨消ししたページを画像にするときの解像度（裁判所提出に足りる細かさ）
@@ -237,6 +237,6 @@ def render_page(src: str, page_no: int, width: int) -> tuple[int, int, int, byte
         if not 0 <= page_no < doc.page_count:
             raise ValueError(f"ページがありません: {page_no + 1}")
         page = doc[page_no]
-        zoom = width / page.rect.width if page.rect.width > 0 else 1.0
+        zoom = pagebox.view_zoom(page.rect, width)
         pix = page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), alpha=False, colorspace=pymupdf.csRGB)
         return pix.width, pix.height, pix.stride, bytes(pix.samples)
