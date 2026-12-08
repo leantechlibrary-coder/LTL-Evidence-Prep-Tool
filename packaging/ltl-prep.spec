@@ -27,6 +27,7 @@ a = Analysis(
     datas=[
         (str(PKG / "fonts"), "ltl_prep/fonts"),
         (str(PKG / "licenses"), "ltl_prep/licenses"),
+        (str(PKG / "guide"), "ltl_prep/guide"),   # 操作説明書・README（このソフトについて）
         (str(PKG / "models"), "ltl_prep/models"),   # OCRのモデル（tools/fetch_ocr_models.py で取得）
     ],
     # credentials.py が関数の中で読み込むもの（取りこぼし防止に明示）
