@@ -49,6 +49,13 @@ ROLE_PATH = Qt.ItemDataRole.UserRole + 1
 FAIL_PREFIX = "読み取り失敗"
 ROLE_GUESS = Qt.ItemDataRole.UserRole + 2   # PCの中で推定した、確かでない欄
 GUESS_TIP = "PCの中で推定した下書きです。PDFと見比べて確かめてください（直すと色は消えます）。"
+# OCR（AIなし）の読み取りの限界。言い訳ではなく「PCの外に出さない」こととの引き換えとして書く
+LOCAL_READ_NOTE = ("書類をPCの外に出さない代わりに、読み取りはAIより控えめです。"
+                   "手書き・縦書き・かすれた文字は読めないことがあり、作成者（特に個人名）は空欄になりやすいので、"
+                   "PDFと見比べて仕上げてください。")
+LOCAL_READ_TIP = ("PCの中だけで読むため、あくまで下書きです。精度が必要なときは、"
+                  "設定で「AIで読み取る」に切り替えられます。")
+LOCAL_DONE_NOTE = "OCRの下書きです。PDFと見比べて仕上げてください。"
 
 
 class SendConfirmDialog(QDialog):
@@ -187,10 +194,12 @@ class SchedulePage(Page):
             return
         if self.settings.read_mode != READ_AI:
             self.dest_label.setText("読み取り方：OCR（このPCの中だけ。通信しません）")
+            self.dest_label.setToolTip(LOCAL_READ_TIP)
             self._update_ai_button()
             return
         p = self.settings.provider
         model = self.settings.model(p) or "（未選択）"
+        self.dest_label.setToolTip("")
         self.dest_label.setText(f"読み取り方：AI（{providers.DISPLAY_NAMES[p]}　モデル：{model}）")
         self._update_ai_button()
 
@@ -493,6 +502,7 @@ class SchedulePage(Page):
         left = len(self._ai_rows) - len(results)
         if left:
             msg += f" 中止したため、{left}件は読み取っていません。"
+        msg += " " + LOCAL_DONE_NOTE
         self.status_message.emit(msg)
         self._update_ai_button()
 
