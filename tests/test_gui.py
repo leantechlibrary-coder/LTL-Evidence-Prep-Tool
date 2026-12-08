@@ -765,6 +765,17 @@ def test_settings_ollama_hides_key(app, win):
     assert win.settings.provider == "ollama"
 
 
+def test_settings_lmstudio_hides_key_and_explains(app, win):
+    page = win.pages["settings"]
+    page.provider_combo.setCurrentIndex(page.provider_combo.findData("lmstudio"))
+    assert page.key_edit.isHidden() and not page.ollama_search.isHidden()
+    assert "Serve on Local Network" in page.dest_label.text() and "1234" in page.dest_label.text()
+    assert win.settings.provider == "lmstudio"
+    page.model_combo.setCurrentText("google/gemma-4-26b-a4b")
+    page._save_model()
+    assert win.settings.model("lmstudio") == "google/gemma-4-26b-a4b"
+
+
 def test_settings_bad_model_shows_error(app, win):
     page = win.pages["settings"]
     page.model_combo.setCurrentText("bad model!")
@@ -791,7 +802,7 @@ def test_schedule_page_loads_rows(app, win, tmp_path):
     assert [page.cell(r, "evidence_number") for r in range(page.table.rowCount())] == \
         ["甲001", "甲002-1", "甲002-2", ""]
     assert page.cell(3, "remark") == "号証を読めません"
-    assert page.run_button.isEnabled() and page.ai_button.isEnabled()
+    assert page.run_button.isEnabled() and page.read_button.isEnabled()
     assert not page.has_unsaved()
     # 標目が空の行すべてが対象。選べば選んだ行だけ
     assert page.ai_target_rows() == [0, 1, 2, 3]
@@ -850,8 +861,40 @@ def test_preview_does_not_open_non_pdf(app, tmp_path, monkeypatch):
 def test_schedule_ai_requires_key(app, win, tmp_path):
     page = win.pages["schedule"]
     page.accept_input(str(_numbered_folder(tmp_path)))
-    page._ask_ai()
+    win.settings.read_mode = "ai"
+    page.read_button.click()
     assert not page.error.isHidden() and "APIキー" in page.error.text()
+
+
+def test_pdf_read_defaults_to_ocr(app, win, tmp_path, monkeypatch):
+    from ltl_prep.core import schedule_local as sl
+    page = win.pages["schedule"]
+    page.accept_input(str(_numbered_folder(tmp_path)))
+    assert win.settings.read_mode == "ocr"
+    page.refresh_destination()
+    assert "OCR" in page.dest_label.text()
+    called = []
+    monkeypatch.setattr(sl, "draft_many", lambda paths, **k: called.append(paths) or [])
+    page.read_button.click()
+    _wait_idle(app, win.runner)
+    assert called and page.error.isHidden()   # AIのキーがなくても OCR で読める
+
+
+def test_settings_read_mode_hides_ai_panel(app, win):
+    page = win.pages["settings"]
+    win.show_page("settings")
+    assert page.read_mode() == "ocr" and page.ai_box.isHidden()
+    page.mode_combo.setCurrentIndex(page.mode_combo.findData("ai"))
+    assert win.settings.read_mode == "ai" and not page.ai_box.isHidden()
+    page.mode_combo.setCurrentIndex(page.mode_combo.findData("ocr"))
+    assert win.settings.read_mode == "ocr" and page.ai_box.isHidden()
+
+
+def test_no_button_ends_with_ellipsis(app, win):
+    from PyQt6.QtWidgets import QAbstractButton
+    for page in win.pages.values():
+        for b in page.findChildren(QAbstractButton):
+            assert not b.text().endswith(("…", "...")), b.text()
 
 
 def test_schedule_ai_fills_and_reports(app, win, tmp_path, monkeypatch):
@@ -883,6 +926,50 @@ def test_schedule_ai_fills_and_reports(app, win, tmp_path, monkeypatch):
     assert not page.error.isHidden() and "APIキーが無効" in page.error.text() and "1件" in page.error.text()
     assert page.has_unsaved()
     assert page.cancel_button.isHidden()
+
+
+def test_schedule_ai_shows_service_reason(app, win, tmp_path, monkeypatch):
+    from ltl_prep.ai import batch, http
+    page = win.pages["schedule"]
+    page.accept_input(str(_numbered_folder(tmp_path)))
+
+    def fake_send(*a, **k):
+        raise http.ServiceError("AIサービス側でエラーが起きました（HTTP 503：overloaded）。", 503)
+    orig = batch.read_fields
+    monkeypatch.setattr(batch, "read_fields", lambda *a, **k: orig(*a, send=fake_send, **k))
+    assert page.start_ai([0, 1], "anthropic", "claude-sonnet-5-5", "k")
+    _wait_idle(app, win.runner)
+    assert page.cell(0, "remark") == "読み取り失敗（AIサービスのエラー）"
+    assert not page.error.isHidden() and "overloaded" in page.error.text()
+    assert page.error.text().count("overloaded") == 1   # 同じ理由は1回だけ
+
+
+def test_schedule_local_fills_empty_cells_and_marks_unsure(app, win, tmp_path, monkeypatch):
+    from ltl_prep.core import schedule_local as sl
+    page = win.pages["schedule"]
+    page.accept_input(str(_numbered_folder(tmp_path)))
+    assert page.read_button.isEnabled()
+    page.set_cell(1, "author", "手で入れた作成者")
+
+    def fake_many(paths, progress=None, should_stop=lambda: False):
+        d0 = sl.Draft("領収書", "2024年3月15日", "株式会社山田商事", "支払の事実", sure={"title", "purpose"})
+        d1 = sl.Draft("請求書", "", "株式会社東西物産", "請求の事実", sure={"title", "author", "purpose"})
+        return [sl.DraftResult(paths[0], d0), sl.DraftResult(paths[1], d1),
+                sl.DraftResult(paths[2], None, "パスワードで保護されたPDFのため読み取れません。")]
+    monkeypatch.setattr(sl, "draft_many", fake_many)
+    assert page.start_local([0, 1, 2])
+    _wait_idle(app, win.runner)
+    assert [page.cell(0, k) for k in ("title", "date", "author", "purpose")] == \
+        ["領収書", "2024年3月15日", "株式会社山田商事", "支払の事実"]
+    assert page.guessed_keys(0) == {"date", "author"}          # 確かでない欄だけ黄色
+    assert page.cell(1, "author") == "手で入れた作成者"        # 入力済みの欄は上書きしない
+    assert page.cell(1, "date") == "" and page.guessed_keys(1) == set()
+    assert "パスワード" in page.cell(2, "remark")
+    assert "黄色の2欄" in win.statusBar().currentMessage()
+    # 人が直すと色が消える
+    page.set_cell(0, "author", "株式会社山田商事（本店）")
+    assert page.guessed_keys(0) == {"date"}
+    assert page.cancel_button.isHidden() and page.read_button.isEnabled()
 
 
 def test_close_asks_when_unsaved(app, win, tmp_path, _no_modal_dialogs):
@@ -947,6 +1034,8 @@ def test_send_confirm_dialog_lists_files(app, tmp_path):
     assert dlg.preview.pixmap() is not None and not dlg.preview.pixmap().isNull()
     dlg_local = SendConfirmDialog(None, "ollama", "gemma3", [("甲001", str(d / "甲001.pdf"))])
     assert dlg_local.send_button.text() == "読み取る"
+    dlg_lms = SendConfirmDialog(None, "lmstudio", "google/gemma-4-26b-a4b", [("甲001", str(d / "甲001.pdf"))])
+    assert dlg_lms.send_button.text() == "読み取る"
 
 
 # --- ファイル名変換 -----------------------------------------------------------------
@@ -1121,3 +1210,34 @@ def test_about_shows_version_and_licenses(app, win):
 def test_about_reports_missing_license_file():
     from ltl_prep.gui.pages.about import read_license
     assert "見つかりません" in read_license("NO_SUCH_FILE.txt")
+
+
+def test_schedule_preview_is_wide_and_remembered(app, win, tmp_path):
+    from ltl_prep.gui.settings_store import PREVIEW_SHARE_DEFAULT
+    from ltl_prep.gui.widgets import GRIP_TIP, GripHandle
+    page = win.pages["schedule"]
+    win.resize(1200, 700)
+    win.show()
+    win.show_page("schedule")
+    app.processEvents()
+    sizes = page.splitter.sizes()
+    assert abs(sizes[1] * 100 / sum(sizes) - PREVIEW_SHARE_DEFAULT) <= 2   # 既定は広め
+    handle = page.splitter.handle(1)
+    assert isinstance(handle, GripHandle) and handle.toolTip() == GRIP_TIP
+    from PyQt6.QtCore import Qt
+    assert handle.cursor().shape() == Qt.CursorShape.SplitHCursor
+    # 動かした割合を覚える
+    total = sum(sizes)
+    page.splitter.setSizes([total - total * 30 // 100, total * 30 // 100])
+    page._remember_preview_share()
+    assert 28 <= win.settings.preview_share <= 32
+
+
+def test_preview_share_setting_is_checked(win):
+    s = win.settings
+    s.q.setValue("schedule/preview_share", "abc")
+    assert s.preview_share == 45
+    s.q.setValue("schedule/preview_share", 99)
+    assert s.preview_share == 45
+    s.preview_share = 5
+    assert s.preview_share == 20

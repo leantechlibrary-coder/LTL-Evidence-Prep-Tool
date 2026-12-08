@@ -1,7 +1,10 @@
 """3. 証拠説明書の画面。
 
 番号付きPDFのフォルダを読み、号証ごとの行を表に並べる。表は手で入力・修正できる。
-「AIで読み取る」を押すと、送るファイルの一覧と1ページ目の画像を確認画面で見せてから送る。
+「PDF読取」を押すと、設定の読み取り方で各PDFの1ページ目を読む。
+  - OCRで読み取る（既定）：AIを使わず1ページ目の文字（なければローカルOCR）から下書きを作る。
+  - AIで読み取る：送るファイルの一覧と1ページ目の画像を確認画面で見せてから送る。
+空の欄だけを埋め、確かでない欄は薄い黄色にする（手で直すと色は消える）。
 読み取れなかった行は備考に理由を書き、手入力に回す。
 最後に「Excelに書き出す」で、新しいフォルダに証拠説明書.xlsx を作る。
 表の右には、選んだ行のPDFのプレビューを出す（手入力しながら見るため。隠すこともできる）。
@@ -12,17 +15,19 @@ import threading
 from pathlib import Path
 
 from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QImage, QPixmap
+from PyQt6.QtGui import QBrush, QColor, QImage, QPixmap
 from PyQt6.QtWidgets import (
     QAbstractItemView, QDialog, QDialogButtonBox, QHBoxLayout, QHeaderView, QLabel,
-    QListWidget, QListWidgetItem, QMessageBox, QPushButton, QSplitter, QTableWidget,
+    QListWidget, QListWidgetItem, QMessageBox, QPushButton, QTableWidget,
     QTableWidgetItem, QVBoxLayout,
 )
 
 from ...ai import batch, providers
-from ...core import safepath, schedule, split
+from ...core import safepath, schedule, schedule_local, split
+from .. import theme
+from ..settings_store import PREVIEW_SHARE_DEFAULT, READ_AI
 from ..preview import PdfPreview
-from ..widgets import NoteBox, PathPicker, sub_label
+from ..widgets import GripSplitter, NoteBox, PathPicker, sub_label
 from ..worker import Job
 from .base import Page
 
@@ -42,6 +47,8 @@ COL = {key: i for i, (key, _h, _e) in enumerate(COLUMNS)}
 AI_KEYS = ("title", "date", "author", "purpose")
 ROLE_PATH = Qt.ItemDataRole.UserRole + 1
 FAIL_PREFIX = "読み取り失敗"
+ROLE_GUESS = Qt.ItemDataRole.UserRole + 2   # PCの中で推定した、確かでない欄
+GUESS_TIP = "PCの中で推定した下書きです。PDFと見比べて確かめてください（直すと色は消えます）。"
 
 
 class SendConfirmDialog(QDialog):
@@ -53,8 +60,9 @@ class SendConfirmDialog(QDialog):
         self.resize(760, 520)
         lay = QVBoxLayout(self)
         name = providers.DISPLAY_NAMES[provider]
-        if provider == providers.OLLAMA:
-            head = f"このPCの Ollama（{model}）で、次の{len(rows)}件の1ページ目を読み取ります。PCの外には送りません。"
+        if providers.is_local(provider):
+            app = "Ollama" if provider == providers.OLLAMA else "LM Studio"
+            head = f"このPCの {app}（{model}）で、次の{len(rows)}件の1ページ目を読み取ります。PCの外には送りません。"
         else:
             head = f"{name}（{model}）に、次の{len(rows)}件の1ページ目の画像を送ります。2ページ目以降は送りません。"
         lay.addWidget(NoteBox(head))
@@ -76,7 +84,7 @@ class SendConfirmDialog(QDialog):
         lay.addWidget(sub_label("一覧で選んだファイルの、送る画像（1ページ目）を右に表示しています。"))
 
         btns = QDialogButtonBox()
-        self.send_button = btns.addButton("送信する" if provider != providers.OLLAMA else "読み取る",
+        self.send_button = btns.addButton("読み取る" if providers.is_local(provider) else "送信する",
                                           QDialogButtonBox.ButtonRole.AcceptRole)
         self.send_button.setObjectName("primary")
         btns.addButton("やめる", QDialogButtonBox.ButtonRole.RejectRole)
@@ -106,7 +114,7 @@ class SendConfirmDialog(QDialog):
 class SchedulePage(Page):
     TITLE = "3. 証拠説明書"
     LEAD = ("番号付きのPDFから証拠説明書（Excel）の下書きを作ります。"
-            "表に直接入力できます。AIに1ページ目を読ませて埋めることもできます。")
+            "表に直接入力できます。「PDF読取」で1ページ目を読み取って埋めることもできます。")
     RUN_LABEL = "Excelに書き出す"
     NEXT_LABEL = "ファイル名変換へ進む"
     BODY_EXPANDS = True
@@ -118,6 +126,7 @@ class SchedulePage(Page):
         self._loading = False
         self._loaded_folder = ""
         self._cancel = threading.Event()
+        self._filling = False
 
         self.folder = PathPicker("folder")
         self.folder.changed.connect(self._on_folder_changed)
@@ -126,13 +135,10 @@ class SchedulePage(Page):
         ai_row = QHBoxLayout()
         self.dest_label = sub_label()
         ai_row.addWidget(self.dest_label, 1)
-        self.settings_button = QPushButton("送り先を変える…")
-        self.settings_button.clicked.connect(lambda: self.open_settings.emit())
-        ai_row.addWidget(self.settings_button)
-        self.ai_button = QPushButton("AIで読み取る…")
-        self.ai_button.setToolTip("選んだ行を読み取ります。選んでいなければ、標目が空の行をすべて読み取ります。")
-        self.ai_button.clicked.connect(self._ask_ai)
-        ai_row.addWidget(self.ai_button)
+        self.read_button = QPushButton("PDF読取")
+        self.read_button.setToolTip("選んだ行の1ページ目を読み取ります。選んでいなければ、標目が空の行をすべて読み取ります。")
+        self.read_button.clicked.connect(self._read)
+        ai_row.addWidget(self.read_button)
         self.preview_button = QPushButton("プレビューを隠す")
         self.preview_button.setToolTip("表の右に、選んだ行のPDFを表示します。")
         self.preview_button.clicked.connect(self._toggle_preview)
@@ -158,13 +164,15 @@ class SchedulePage(Page):
 
         # 表の右に、選んだ行のPDFを出す（手入力しながら証拠を見るため）
         self.preview = PdfPreview()
-        self.splitter = QSplitter(Qt.Orientation.Horizontal)
+        # 境界は動かせる（つまみの点・カーソル・ホバーの色で示す）。幅の割合は次回も使う
+        self.splitter = GripSplitter(Qt.Orientation.Horizontal)
         self.splitter.setChildrenCollapsible(False)
         self.splitter.addWidget(self.table)
         self.splitter.addWidget(self.preview)
         self.splitter.setStretchFactor(0, 1)
         self.splitter.setStretchFactor(1, 0)
-        self.splitter.setSizes([700, 320])
+        self._splitter_placed = False
+        self.splitter.splitterMoved.connect(self._remember_preview_share)
         self.body.addWidget(self.splitter, 1)
 
         self.body.addWidget(sub_label(
@@ -177,14 +185,33 @@ class SchedulePage(Page):
         if self.settings is None:
             self.dest_label.setText("")
             return
+        if self.settings.read_mode != READ_AI:
+            self.dest_label.setText("読み取り方：OCR（このPCの中だけ。通信しません）")
+            self._update_ai_button()
+            return
         p = self.settings.provider
         model = self.settings.model(p) or "（未選択）"
-        self.dest_label.setText(f"AIの送り先：{providers.DISPLAY_NAMES[p]}　モデル：{model}")
+        self.dest_label.setText(f"読み取り方：AI（{providers.DISPLAY_NAMES[p]}　モデル：{model}）")
         self._update_ai_button()
 
     def showEvent(self, e):  # noqa: N802 — 設定画面から戻ったときに表示を合わせる
         self.refresh_destination()
         super().showEvent(e)
+        if not self._splitter_placed:
+            self._splitter_placed = True
+            self.place_splitter()
+
+    def place_splitter(self) -> None:
+        """プレビューの幅を、覚えている割合（既定は広め）にする。PDFは欄の幅に合わせて描くので、広いほど大きく見える。"""
+        share = self.settings.preview_share if self.settings is not None else PREVIEW_SHARE_DEFAULT
+        total = max(sum(self.splitter.sizes()), self.splitter.width(), 1)
+        right = round(total * share / 100)
+        self.splitter.setSizes([total - right, right])
+
+    def _remember_preview_share(self, *_):
+        sizes = self.splitter.sizes()
+        if self.settings is not None and sum(sizes) > 0 and self.preview.isVisible():
+            self.settings.preview_share = round(sizes[1] * 100 / sum(sizes))
 
     # --- 読み込み ---
     def _on_folder_changed(self, folder: str) -> None:
@@ -260,9 +287,25 @@ class SchedulePage(Page):
         self.preview.setVisible(show)
         self.preview_button.setText("プレビューを隠す" if show else "プレビューを表示")
 
-    def _on_item_changed(self, _item) -> None:
-        if not self._loading:
-            self._dirty = True
+    def _on_item_changed(self, item) -> None:
+        if self._loading:
+            return
+        self._dirty = True
+        if not self._filling and item is not None and item.data(ROLE_GUESS):
+            self._unmark_guess(item)   # 人が直した（確かめた）欄は色を消す
+
+    def _mark_guess(self, item) -> None:
+        item.setData(ROLE_GUESS, True)
+        item.setBackground(QBrush(QColor(theme.NOTE_BG)))
+        item.setToolTip(GUESS_TIP)
+
+    def _unmark_guess(self, item) -> None:
+        item.setData(ROLE_GUESS, None)
+        item.setData(Qt.ItemDataRole.BackgroundRole, None)
+        item.setToolTip("")
+
+    def guessed_keys(self, r: int) -> set[str]:
+        return {k for k in AI_KEYS if self.table.item(r, COL[k]).data(ROLE_GUESS)}
 
     # --- 表の読み書き ---
     def row_path(self, r: int) -> str:
@@ -305,12 +348,19 @@ class SchedulePage(Page):
 
     def _update_ai_button(self) -> None:
         busy = self.runner is not None and self.runner.busy
-        self.ai_button.setEnabled(self.table.rowCount() > 0 and not busy)
+        self.read_button.setEnabled(self.table.rowCount() > 0 and not busy)
 
     def refresh(self) -> None:
         super().refresh()
-        if hasattr(self, "ai_button"):
+        if hasattr(self, "read_button"):
             self._update_ai_button()
+
+    def _read(self) -> None:
+        """「PDF読取」。設定の読み取り方（既定はOCR）で読む。"""
+        if self.settings is not None and self.settings.read_mode == READ_AI:
+            self._ask_ai()
+        else:
+            self._ask_local()
 
     def _ask_ai(self) -> None:
         self.clear_messages()
@@ -323,9 +373,9 @@ class SchedulePage(Page):
         if not model:
             self.show_error("モデルが選ばれていません。設定画面でモデルを選んでください。")
             return
-        key = "" if p == providers.OLLAMA else self.keys.get(p)
-        if p != providers.OLLAMA and not key:
-            self.show_error(f"{providers.DISPLAY_NAMES[p]} のAPIキーが設定されていません。「送り先を変える…」から設定してください。")
+        key = "" if providers.is_local(p) else self.keys.get(p)
+        if not providers.is_local(p) and not key:
+            self.show_error(f"{providers.DISPLAY_NAMES[p]} のAPIキーが設定されていません。「設定」画面で設定してください。")
             return
         listing = [(self.cell(r, "evidence_number"), self.row_path(r)) for r in rows]
         dlg = SendConfirmDialog(self, p, model, listing)
@@ -343,7 +393,7 @@ class SchedulePage(Page):
         started = self.start_job(job, self._ai_done)
         if started:
             self.cancel_button.show()
-            self.ai_button.setEnabled(False)
+            self.read_button.setEnabled(False)
             self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         return started
 
@@ -354,6 +404,7 @@ class SchedulePage(Page):
                                    | QAbstractItemView.EditTrigger.AnyKeyPressed)
         by_path = {self.row_path(r): r for r in self._ai_rows}
         ok = failed = 0
+        reasons = []   # 読み取れなかった詳しい理由（同じものは1回だけ）
         for item in res.items:
             r = by_path.get(item.path)
             if r is None:
@@ -366,6 +417,8 @@ class SchedulePage(Page):
                 ok += 1
             else:
                 self.set_cell(r, "remark", item.error)
+                if item.detail and item.detail not in reasons:
+                    reasons.append(item.detail)
                 failed += 1
         msg = f"{ok}件を読み取りました。"
         if failed:
@@ -374,8 +427,73 @@ class SchedulePage(Page):
         if res.cancelled:
             msg += f" 中止したため、{left}件は読み取っていません。"
         self.status_message.emit(msg)
+        errors = []
         if res.stopped:
-            self.show_error(res.stopped + (f"（{left}件は読み取っていません）" if left else ""))
+            errors.append(res.stopped + (f"（{left}件は読み取っていません）" if left else ""))
+        if reasons:
+            errors.append("読み取れなかった理由：" + " / ".join(reasons[:3]))
+        if errors:
+            self.show_error("\n".join(errors))
+        self._update_ai_button()
+
+    # --- PCの中で読み取る（AIなし） ---
+    def _ask_local(self) -> None:
+        self.clear_messages()
+        rows = self.ai_target_rows()
+        if not rows:
+            self.show_error("読み取る行がありません（標目がすべて埋まっています）。読み取り直す行を選んでから押してください。")
+            return
+        self.start_local(rows)
+
+    def start_local(self, rows: list[int]) -> bool:
+        self._cancel.clear()
+        paths = [self.row_path(r) for r in rows]
+        job = Job(schedule_local.draft_many, paths, should_stop=self._cancel.is_set, with_progress=True)
+        self._ai_rows = rows
+        started = self.start_job(job, self._local_done)
+        if started:
+            self.cancel_button.show()
+            self.read_button.setEnabled(False)
+            self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        return started
+
+    def _local_done(self, results: list[schedule_local.DraftResult]) -> None:
+        self.cancel_button.hide()
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.DoubleClicked
+                                   | QAbstractItemView.EditTrigger.EditKeyPressed
+                                   | QAbstractItemView.EditTrigger.AnyKeyPressed)
+        by_path = {self.row_path(r): r for r in self._ai_rows}
+        filled = unsure = failed = 0
+        self._filling = True
+        try:
+            for res in results:
+                r = by_path.get(res.path)
+                if r is None:
+                    continue
+                if res.draft is None:
+                    if not self.cell(r, "remark").strip():
+                        self.set_cell(r, "remark", f"{FAIL_PREFIX}（{res.error}）")
+                    failed += 1
+                    continue
+                for k, v in res.draft.fields().items():
+                    if not v or self.cell(r, k).strip():
+                        continue   # 分からない欄・入力済みの欄はそのまま
+                    self.set_cell(r, k, v)
+                    filled += 1
+                    if k not in res.draft.sure:
+                        self._mark_guess(self.table.item(r, COL[k]))
+                        unsure += 1
+        finally:
+            self._filling = False
+        msg = f"{len(results) - failed}件を読み取り、{filled}欄を埋めました。"
+        if unsure:
+            msg += f" 黄色の{unsure}欄は確かでないので、PDFと見比べてください。"
+        if failed:
+            msg += f" {failed}件は読み取れませんでした（備考に理由）。"
+        left = len(self._ai_rows) - len(results)
+        if left:
+            msg += f" 中止したため、{left}件は読み取っていません。"
+        self.status_message.emit(msg)
         self._update_ai_button()
 
     # --- 書き出し ---

@@ -10,7 +10,7 @@ name: windows-build
 
 on:
   push:
-    branches: [main]
+    branches: [main, "feature/**"]   # feature/ は main に入れる前の新機能用の枝
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
@@ -41,6 +41,10 @@ jobs:
       # Python は .python-version の版を uv が用意する。依存は uv.lock どおり（ずれていたら止まる）
       - name: Install dependencies
         run: uv sync --frozen
+
+      # OCRのモデル（ハッシュで固定。tools/fetch_ocr_models.py）
+      - name: Fetch OCR models
+        run: uv run --frozen python tools/fetch_ocr_models.py
 
       # -rs: スキップされたテストがあれば理由を表示する
       - name: Run tests

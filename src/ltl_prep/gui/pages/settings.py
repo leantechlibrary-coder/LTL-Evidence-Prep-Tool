@@ -1,9 +1,12 @@
-"""設定の画面：証拠説明書の下書きに使うAIの送り先・モデル・APIキー。
+"""設定の画面：証拠説明書の「PDF読取」の読み取り方（OCR／AI）と、AIの送り先・モデル・APIキー。
+
+- 読み取り方の既定は「OCRで読み取る」（このPCの中だけ・通信しない）。AIの設定は「AIで読み取る」のときだけ出す。
 
 - APIキーは Windows 資格情報マネージャーにだけ保存する（credentials.KeyStore）。保存したキーは画面に出さない。
 - Bedrock は短期キーだけ。保存せず、アプリを閉じると消える。期限とリージョンを表示する。
-- Ollama はこのPC内で完結する。モデルの一覧は「このPCのモデルを調べる」を押したときだけ取りに行く
-  （起動時に通信しない）。
+- Ollama・LM Studio はこのPC内で完結する（127.0.0.1 の決まったポートだけ）。モデルの一覧は
+  「このPCのモデルを調べる」を押したときだけ取りに行く（起動時に通信しない）。
+- LM Studio は「ネットワークに公開」（Serve on Local Network）をオフのまま使うよう案内する。
 """
 from __future__ import annotations
 
@@ -19,6 +22,7 @@ from PyQt6.QtWidgets import (
 from ...ai import providers
 from ...ai.bedrock_key import BedrockKeyError, parse_short_term_key
 from ...credentials import STORABLE
+from ..settings_store import READ_AI, READ_OCR
 from ..widgets import NoteBox, error_label, sub_label
 from ..worker import Job
 from .base import Page
@@ -31,6 +35,12 @@ def describe_destination(provider: str) -> str:
     if provider == providers.OLLAMA:
         return ("このPCの中の Ollama で読み取ります。証拠の画像はPCの外に出ません。"
                 "精度と速度は、モデルとPCの性能によります。")
+    if provider == providers.LMSTUDIO:
+        return ("このPCの中の LM Studio で読み取ります。証拠の画像はPCの外に出ません。\n"
+                "LM Studio の Developer 画面でローカルサーバーを起動してください（ポートは既定の1234）。\n"
+                "「Serve on Local Network」（ネットワークに公開）はオフのままにしてください。オンにすると、"
+                "同じネットワークのほかの機器からこのPCのモデルを使えるようになります（既定はオフ）。\n"
+                "「Require Authentication」もオフのまま使います（このアプリはキーを送りません）。")
     name = providers.DISPLAY_NAMES[provider]
     return f"各PDFの1ページ目の画像を {name} に送って読み取ります。送る前に、送るファイルの一覧を確認できます。"
 
@@ -44,9 +54,9 @@ def describe_remaining(expires_at: _dt.datetime, now: _dt.datetime | None = None
 
 class SettingsPage(Page):
     TITLE = "設定"
-    LEAD = "証拠説明書の下書きに使うAIの送り先、モデル、APIキーを設定します。"
+    LEAD = "証拠説明書の「PDF読取」の読み取り方と、AIで読み取るときの送り先・モデル・APIキーを設定します。"
 
-    changed = pyqtSignal()   # 送り先・モデル・キーが変わった
+    changed = pyqtSignal()   # 読み取り方・送り先・モデル・キーが変わった
 
     def build_body(self) -> None:
         self.settings = self.context["settings"]
@@ -58,8 +68,24 @@ class SettingsPage(Page):
                 f"{OLD_CONFIG}\n"
                 "APIキーが含まれていることがあります。このアプリでは使わないので、不要なら削除してください。"))
 
+        mode_box = QFrame()
+        mode_box.setObjectName("panel")
+        mg = QGridLayout(mode_box)
+        mg.setContentsMargins(14, 12, 14, 12)
+        mg.setHorizontalSpacing(12)
+        mg.addWidget(QLabel("PDF読取"), 0, 0)
+        self.mode_combo = QComboBox()
+        self.mode_combo.addItem("OCRで読み取る（このPCの中だけ）", READ_OCR)
+        self.mode_combo.addItem("AIで読み取る", READ_AI)
+        mg.addWidget(self.mode_combo, 0, 1, Qt.AlignmentFlag.AlignLeft)
+        self.mode_note = sub_label()
+        mg.addWidget(self.mode_note, 1, 1)
+        mg.setColumnStretch(1, 1)
+        self.body.addWidget(mode_box)
+
         box = QFrame()
         box.setObjectName("panel")
+        self.ai_box = box
         g = QGridLayout(box)
         g.setContentsMargins(14, 12, 14, 12)
         g.setHorizontalSpacing(12)
@@ -132,6 +158,10 @@ class SettingsPage(Page):
         self.settings_error.hide()
         self.body.addWidget(self.settings_error)
 
+        self.mode_combo.setCurrentIndex(max(self.mode_combo.findData(self.settings.read_mode), 0))
+        self.mode_combo.currentIndexChanged.connect(self._on_mode_changed)
+        self._show_mode()
+
         idx = self.provider_combo.findData(self.settings.provider)
         self.provider_combo.setCurrentIndex(max(idx, 0))
         self.provider_combo.currentIndexChanged.connect(self._on_provider_changed)
@@ -142,6 +172,23 @@ class SettingsPage(Page):
         super().showEvent(e)
 
     # --- 表示 ---
+    def read_mode(self) -> str:
+        return self.mode_combo.currentData()
+
+    def _on_mode_changed(self, _i: int) -> None:
+        self.settings.read_mode = self.read_mode()
+        self._show_mode()
+        self.changed.emit()
+
+    def _show_mode(self) -> None:
+        ai = self.read_mode() == READ_AI
+        self.ai_box.setVisible(ai)
+        if ai:
+            self.mode_note.setText("各PDFの1ページ目をAIで読み取ります。送り先・モデル・APIキーは下で設定します。")
+        else:
+            self.mode_note.setText("各PDFの1ページ目の文字（文字がなければこのPCの中のOCR）から下書きを作ります。"
+                                   "通信はしません。確かでない欄は黄色になります。")
+
     def provider(self) -> str:
         return self.provider_combo.currentData()
 
@@ -163,14 +210,15 @@ class SettingsPage(Page):
             if m and self.model_combo.findText(m) < 0:
                 self.model_combo.addItem(m)
         self.model_combo.setCurrentText(current)
-        is_ollama = p == providers.OLLAMA
-        self.ollama_search.setVisible(is_ollama)
-        if is_ollama:
-            self.model_note.setText("Gemma 系の画像対応モデルだけ使えます。「このPCのモデルを調べる」で一覧を出せます。")
+        is_local = providers.is_local(p)
+        self.ollama_search.setVisible(is_local)
+        if is_local:
+            self.model_note.setText("Gemma 系・Qwen 系の画像対応モデルだけ使えます。「このPCのモデルを調べる」で一覧を出せます。"
+                "画像を読むには、モデルの画像用の部品（mmproj）も入っている必要があります。")
         else:
             self.model_note.setText(f"既定は {default}。一覧にないモデルは名前を入力して「モデルを保存」を押してください。")
 
-        needs_key = not is_ollama
+        needs_key = not is_local
         for w in (self.key_label, self.key_status, self.key_edit, self.key_show,
                   self.remember, self.key_save, self.key_delete, self.key_note):
             w.setVisible(needs_key)
@@ -192,7 +240,7 @@ class SettingsPage(Page):
     def _show_key_status(self) -> None:
         p = self.provider()
         key = self.keys.get(p)
-        if p == providers.OLLAMA:
+        if providers.is_local(p):
             return
         if not key:
             self.key_status.setText("未設定")
@@ -205,7 +253,9 @@ class SettingsPage(Page):
             except BedrockKeyError as exc:
                 self.key_status.setText(f"設定済みのキーは使えません：{exc}")
                 return
-            self.key_status.setText(f"設定済み（リージョン {k.region}、有効期限 {describe_remaining(k.expires_at)}）")
+            text = f"設定済み（リージョン {k.region}、有効期限 {describe_remaining(k.expires_at)}）"
+            problem = providers.bedrock_region_problem(self.settings.model(p), k.region)
+            self.key_status.setText(text + ("\n" + problem if problem else ""))
             return
         self.key_status.setText("設定済み（このPCに保存）" if self.keys.is_saved(p) else "設定済み（アプリを閉じると消えます）")
 
@@ -218,6 +268,7 @@ class SettingsPage(Page):
             self.settings_error.show()
             return
         self.settings_error.hide()
+        self._show_key_status()   # モデル名の頭とキーのリージョンが合っているかを出し直す
         self.status_message.emit(f"モデルを {self.model_combo.currentText().strip()} にしました。")
         self.changed.emit()
 
@@ -247,6 +298,9 @@ class SettingsPage(Page):
         self.changed.emit()
 
     def _search_ollama(self) -> None:
+        p = self.provider()
+        app = "Ollama" if p == providers.OLLAMA else "LM Studio"
+        lister = providers.list_ollama_vision_models if p == providers.OLLAMA else providers.list_lmstudio_vision_models
         self.settings_error.hide()
         self.ollama_search.setEnabled(False)
 
@@ -258,19 +312,21 @@ class SettingsPage(Page):
             if current in models:
                 self.model_combo.setCurrentText(current)
             if not models:
+                example = "gemma3・qwen4" if p == providers.OLLAMA else "Gemma 4・Qwen4 など"
                 self.settings_error.setText(
-                    "使えるモデルが見つかりませんでした。Ollama で Gemma 系の画像対応モデル"
-                    "（例：gemma3）を入れてから、もう一度調べてください。")
+                    f"使えるモデルが見つかりませんでした。{app} で Gemma 系・Qwen 系の画像対応モデル"
+                    f"（例：{example}）を入れてから、もう一度調べてください。")
                 self.settings_error.show()
             else:
                 self.status_message.emit(f"{len(models)}個のモデルが見つかりました。")
 
         def failed(_msg: str):
             self.ollama_search.setEnabled(True)
-            self.settings_error.setText("このPCの Ollama に接続できませんでした。Ollama が起動しているか確かめてください。")
+            what = "Ollama が起動しているか" if p == providers.OLLAMA else "LM Studio のローカルサーバーが起動しているか（ポート1234）"
+            self.settings_error.setText(f"このPCの {app} に接続できませんでした。{what}確かめてください。")
             self.settings_error.show()
 
-        if self.runner is None or not self.runner.start(Job(providers.list_ollama_vision_models), done, failed):
+        if self.runner is None or not self.runner.start(Job(lister), done, failed):
             self.ollama_search.setEnabled(True)
             self.settings_error.setText("ほかの処理が終わるまでお待ちください。")
             self.settings_error.show()
