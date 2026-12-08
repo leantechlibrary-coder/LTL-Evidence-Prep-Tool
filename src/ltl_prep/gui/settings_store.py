@@ -14,10 +14,27 @@ from ..ai import providers
 ORG = "Lean Tech Library"
 APP = "LTL-Evidence-Prep"
 
+# 証拠説明書の「PDF読取」の読み取り方。既定はOCR（このPCの中だけ・通信しない）
+READ_OCR, READ_AI = "ocr", "ai"
+READ_MODES = (READ_OCR, READ_AI)
+
 
 class AppSettings:
     def __init__(self, qsettings: QSettings | None = None):
         self.q = qsettings if qsettings is not None else QSettings(ORG, APP)
+
+    # --- 読み取り方 ---
+    @property
+    def read_mode(self) -> str:
+        v = self.q.value("read/mode", READ_OCR)
+        return v if v in READ_MODES else READ_OCR
+
+    @read_mode.setter
+    def read_mode(self, value: str) -> None:
+        if value not in READ_MODES:
+            raise ValueError(f"未対応の読み取り方です: {value}")
+        self.q.setValue("read/mode", value)
+        self.q.sync()
 
     # --- 送り先 ---
     @property

@@ -355,11 +355,9 @@ def test_every_provider_fixes_the_answer_shape(provider):
     elif provider == P.BEDROCK:
         js = p["outputConfig"]["textFormat"]["structure"]["jsonSchema"]
         assert json.loads(js["schema"]) == EXTRACTION_SCHEMA
-    elif provider == P.OLLAMA:
-        assert p["format"] == EXTRACTION_SCHEMA
-    elif provider == P.LMSTUDIO:
-        rf = p["response_format"]
-        assert rf["type"] == "json_schema" and rf["json_schema"]["schema"] == EXTRACTION_SCHEMA
+    elif provider in (P.OLLAMA, P.LMSTUDIO):
+        # このPCの中のAIには形を指定しない（文法の制約で遅くなるため）。返答は検証で確かめる
+        assert "format" not in p and "response_format" not in p
     else:
         pytest.fail(f"{provider} の形の固定を確かめていません")
 

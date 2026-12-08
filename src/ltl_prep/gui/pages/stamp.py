@@ -163,7 +163,7 @@ class StampPage(Page):
         self.folder = PathPicker("folder")
         self.folder.changed.connect(self._on_folder_changed)
         top.addWidget(self.folder, 1)
-        self.add_button = QPushButton("ファイルを追加…")
+        self.add_button = QPushButton("ファイルを追加")
         self.add_button.clicked.connect(self._add_files)
         top.addWidget(self.add_button)
         self.body.addLayout(top)

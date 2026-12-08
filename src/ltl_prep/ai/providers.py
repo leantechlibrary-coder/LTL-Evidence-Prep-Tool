@@ -1,7 +1,9 @@
 """6つのAIプロバイダ（Anthropic / OpenAI / Google / Bedrock / Ollama / LM Studio）への依頼と返答の読み取り。
 
 どのプロバイダも「PNG画像1枚と指示文を送り、JSONの文字列を受け取る」という同じ形にそろえる。
-- 返答の形は、各社・ローカルの「決まった形で返す」機能（JSON スキーマ）で EXTRACTION_SCHEMA に固定する。
+- 返答の形は、各社の「決まった形で返す」機能（JSON スキーマ）で EXTRACTION_SCHEMA に固定する。
+  このPCの中のAI（Ollama・LM Studio）には形を指定しない。llama.cpp の文法による制約は
+  語彙の大きいモデル（Gemma は約26万語）で1語ごとの計算が重く、遅くなるため（2026-12-08）。
 - それでも返答の中身は core.schedule.validate_extraction で必ず検証し、合わなければ使わない。
 - AIには画像と指示文だけを渡す。ツール（関数呼び出し・Web検索・ファイル操作など）は一切渡さない。
 """
@@ -181,8 +183,6 @@ def build_request(provider: str, model: str, key: str, png: bytes, prompt: str =
                 "stream": False,
                 "temperature": 0,
                 "max_tokens": MAX_OUTPUT_TOKENS,
-                "response_format": {"type": "json_schema", "json_schema": {
-                    "name": EXTRACTION_SCHEMA_NAME, "strict": True, "schema": EXTRACTION_SCHEMA}},
                 "messages": [{"role": "user", "content": [
                     {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{img}"}},
                     {"type": "text", "text": prompt},
@@ -197,7 +197,6 @@ def build_request(provider: str, model: str, key: str, png: bytes, prompt: str =
         {
             "model": model,
             "stream": False,
-            "format": EXTRACTION_SCHEMA,   # Ollama はスキーマを渡すとその形で返す
             "messages": [{"role": "user", "content": prompt, "images": [img]}],
         },
         OLLAMA_TIMEOUT,

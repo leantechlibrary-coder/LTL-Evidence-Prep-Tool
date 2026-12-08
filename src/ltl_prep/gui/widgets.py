@@ -86,7 +86,7 @@ class PathPicker(QWidget):
         self.edit.setPlaceholderText(placeholder or (
             "フォルダをここにドラッグ、または「参照」で選択" if mode == "folder"
             else "ファイルをここにドラッグ、または「参照」で選択"))
-        self.button = QPushButton("参照…")
+        self.button = QPushButton("参照")
         self.button.clicked.connect(self._browse)
         lay.addWidget(self.edit, 1)
         lay.addWidget(self.button)

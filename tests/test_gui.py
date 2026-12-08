@@ -748,7 +748,7 @@ def test_schedule_page_loads_rows(app, win, tmp_path):
     assert [page.cell(r, "evidence_number") for r in range(page.table.rowCount())] == \
         ["甲001", "甲002-1", "甲002-2", ""]
     assert page.cell(3, "remark") == "号証を読めません"
-    assert page.run_button.isEnabled() and page.ai_button.isEnabled()
+    assert page.run_button.isEnabled() and page.read_button.isEnabled()
     assert not page.has_unsaved()
     # 標目が空の行すべてが対象。選べば選んだ行だけ
     assert page.ai_target_rows() == [0, 1, 2, 3]
@@ -807,8 +807,40 @@ def test_preview_does_not_open_non_pdf(app, tmp_path, monkeypatch):
 def test_schedule_ai_requires_key(app, win, tmp_path):
     page = win.pages["schedule"]
     page.accept_input(str(_numbered_folder(tmp_path)))
-    page._ask_ai()
+    win.settings.read_mode = "ai"
+    page.read_button.click()
     assert not page.error.isHidden() and "APIキー" in page.error.text()
+
+
+def test_pdf_read_defaults_to_ocr(app, win, tmp_path, monkeypatch):
+    from ltl_prep.core import schedule_local as sl
+    page = win.pages["schedule"]
+    page.accept_input(str(_numbered_folder(tmp_path)))
+    assert win.settings.read_mode == "ocr"
+    page.refresh_destination()
+    assert "OCR" in page.dest_label.text()
+    called = []
+    monkeypatch.setattr(sl, "draft_many", lambda paths, **k: called.append(paths) or [])
+    page.read_button.click()
+    _wait_idle(app, win.runner)
+    assert called and page.error.isHidden()   # AIのキーがなくても OCR で読める
+
+
+def test_settings_read_mode_hides_ai_panel(app, win):
+    page = win.pages["settings"]
+    win.show_page("settings")
+    assert page.read_mode() == "ocr" and page.ai_box.isHidden()
+    page.mode_combo.setCurrentIndex(page.mode_combo.findData("ai"))
+    assert win.settings.read_mode == "ai" and not page.ai_box.isHidden()
+    page.mode_combo.setCurrentIndex(page.mode_combo.findData("ocr"))
+    assert win.settings.read_mode == "ocr" and page.ai_box.isHidden()
+
+
+def test_no_button_ends_with_ellipsis(app, win):
+    from PyQt6.QtWidgets import QAbstractButton
+    for page in win.pages.values():
+        for b in page.findChildren(QAbstractButton):
+            assert not b.text().endswith(("…", "...")), b.text()
 
 
 def test_schedule_ai_fills_and_reports(app, win, tmp_path, monkeypatch):
@@ -846,7 +878,7 @@ def test_schedule_local_fills_empty_cells_and_marks_unsure(app, win, tmp_path, m
     from ltl_prep.core import schedule_local as sl
     page = win.pages["schedule"]
     page.accept_input(str(_numbered_folder(tmp_path)))
-    assert page.local_button.isEnabled()
+    assert page.read_button.isEnabled()
     page.set_cell(1, "author", "手で入れた作成者")
 
     def fake_many(paths, progress=None, should_stop=lambda: False):
@@ -867,7 +899,7 @@ def test_schedule_local_fills_empty_cells_and_marks_unsure(app, win, tmp_path, m
     # 人が直すと色が消える
     page.set_cell(0, "author", "株式会社山田商事（本店）")
     assert page.guessed_keys(0) == {"date"}
-    assert page.cancel_button.isHidden() and page.local_button.isEnabled()
+    assert page.cancel_button.isHidden() and page.read_button.isEnabled()
 
 
 def test_close_asks_when_unsaved(app, win, tmp_path, _no_modal_dialogs):

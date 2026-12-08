@@ -1,8 +1,9 @@
 """3. 証拠説明書の画面。
 
 番号付きPDFのフォルダを読み、号証ごとの行を表に並べる。表は手で入力・修正できる。
-「AIで読み取る」を押すと、送るファイルの一覧と1ページ目の画像を確認画面で見せてから送る。
-「PCの中で読み取る」は、AIを使わず1ページ目の文字（なければローカルOCR）から下書きを作る。
+「PDF読取」を押すと、設定の読み取り方で各PDFの1ページ目を読む。
+  - OCRで読み取る（既定）：AIを使わず1ページ目の文字（なければローカルOCR）から下書きを作る。
+  - AIで読み取る：送るファイルの一覧と1ページ目の画像を確認画面で見せてから送る。
 空の欄だけを埋め、確かでない欄は薄い黄色にする（手で直すと色は消える）。
 読み取れなかった行は備考に理由を書き、手入力に回す。
 最後に「Excelに書き出す」で、新しいフォルダに証拠説明書.xlsx を作る。
@@ -24,6 +25,7 @@ from PyQt6.QtWidgets import (
 from ...ai import batch, providers
 from ...core import safepath, schedule, schedule_local, split
 from .. import theme
+from ..settings_store import READ_AI
 from ..preview import PdfPreview
 from ..widgets import NoteBox, PathPicker, sub_label
 from ..worker import Job
@@ -112,7 +114,7 @@ class SendConfirmDialog(QDialog):
 class SchedulePage(Page):
     TITLE = "3. 証拠説明書"
     LEAD = ("番号付きのPDFから証拠説明書（Excel）の下書きを作ります。"
-            "表に直接入力できます。AIに1ページ目を読ませて埋めることもできます。")
+            "表に直接入力できます。「PDF読取」で1ページ目を読み取って埋めることもできます。")
     RUN_LABEL = "Excelに書き出す"
     NEXT_LABEL = "ファイル名変換へ進む"
     BODY_EXPANDS = True
@@ -133,19 +135,10 @@ class SchedulePage(Page):
         ai_row = QHBoxLayout()
         self.dest_label = sub_label()
         ai_row.addWidget(self.dest_label, 1)
-        self.settings_button = QPushButton("送り先を変える…")
-        self.settings_button.clicked.connect(lambda: self.open_settings.emit())
-        ai_row.addWidget(self.settings_button)
-        self.ai_button = QPushButton("AIで読み取る…")
-        self.ai_button.setToolTip("選んだ行を読み取ります。選んでいなければ、標目が空の行をすべて読み取ります。")
-        self.ai_button.clicked.connect(self._ask_ai)
-        ai_row.addWidget(self.ai_button)
-        self.local_button = QPushButton("PCの中で読み取る")
-        self.local_button.setToolTip(
-            "AIを使わず、1ページ目の文字（文字がなければこのPCの中のOCR）から下書きを作ります。"
-            "空の欄だけを埋め、確かでない欄は黄色にします。対象の行はAIで読み取るときと同じです。")
-        self.local_button.clicked.connect(self._ask_local)
-        ai_row.addWidget(self.local_button)
+        self.read_button = QPushButton("PDF読取")
+        self.read_button.setToolTip("選んだ行の1ページ目を読み取ります。選んでいなければ、標目が空の行をすべて読み取ります。")
+        self.read_button.clicked.connect(self._read)
+        ai_row.addWidget(self.read_button)
         self.preview_button = QPushButton("プレビューを隠す")
         self.preview_button.setToolTip("表の右に、選んだ行のPDFを表示します。")
         self.preview_button.clicked.connect(self._toggle_preview)
@@ -190,9 +183,13 @@ class SchedulePage(Page):
         if self.settings is None:
             self.dest_label.setText("")
             return
+        if self.settings.read_mode != READ_AI:
+            self.dest_label.setText("読み取り方：OCR（このPCの中だけ。通信しません）")
+            self._update_ai_button()
+            return
         p = self.settings.provider
         model = self.settings.model(p) or "（未選択）"
-        self.dest_label.setText(f"AIの送り先：{providers.DISPLAY_NAMES[p]}　モデル：{model}")
+        self.dest_label.setText(f"読み取り方：AI（{providers.DISPLAY_NAMES[p]}　モデル：{model}）")
         self._update_ai_button()
 
     def showEvent(self, e):  # noqa: N802 — 設定画面から戻ったときに表示を合わせる
@@ -334,13 +331,19 @@ class SchedulePage(Page):
 
     def _update_ai_button(self) -> None:
         busy = self.runner is not None and self.runner.busy
-        self.ai_button.setEnabled(self.table.rowCount() > 0 and not busy)
-        self.local_button.setEnabled(self.table.rowCount() > 0 and not busy)
+        self.read_button.setEnabled(self.table.rowCount() > 0 and not busy)
 
     def refresh(self) -> None:
         super().refresh()
-        if hasattr(self, "ai_button"):
+        if hasattr(self, "read_button"):
             self._update_ai_button()
+
+    def _read(self) -> None:
+        """「PDF読取」。設定の読み取り方（既定はOCR）で読む。"""
+        if self.settings is not None and self.settings.read_mode == READ_AI:
+            self._ask_ai()
+        else:
+            self._ask_local()
 
     def _ask_ai(self) -> None:
         self.clear_messages()
@@ -355,7 +358,7 @@ class SchedulePage(Page):
             return
         key = "" if providers.is_local(p) else self.keys.get(p)
         if not providers.is_local(p) and not key:
-            self.show_error(f"{providers.DISPLAY_NAMES[p]} のAPIキーが設定されていません。「送り先を変える…」から設定してください。")
+            self.show_error(f"{providers.DISPLAY_NAMES[p]} のAPIキーが設定されていません。「設定」画面で設定してください。")
             return
         listing = [(self.cell(r, "evidence_number"), self.row_path(r)) for r in rows]
         dlg = SendConfirmDialog(self, p, model, listing)
@@ -373,7 +376,7 @@ class SchedulePage(Page):
         started = self.start_job(job, self._ai_done)
         if started:
             self.cancel_button.show()
-            self.ai_button.setEnabled(False)
+            self.read_button.setEnabled(False)
             self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         return started
 
@@ -425,8 +428,7 @@ class SchedulePage(Page):
         started = self.start_job(job, self._local_done)
         if started:
             self.cancel_button.show()
-            self.ai_button.setEnabled(False)
-            self.local_button.setEnabled(False)
+            self.read_button.setEnabled(False)
             self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         return started
 
