@@ -320,3 +320,11 @@ Opuさんが最後まで通しで使ってみての相談から、次の2つを�
   - Q4_K_M は約36GB で、32GB のPC（内蔵GPUとメモリを共有）には入らない。32GB なら IQ3_XXS（約15.5GB）や IQ2_S（約13.4GB）などの小さい版が現実的。A3B は1語ごとに使う部分が約3B なので速いが、必要なメモリは35B 分。
 - 決めたこと：Ollama・LM Studio で許すモデルの系統を Gemma・Qwen にする。画像対応の判定は今までどおり LM Studio・Ollama が返す情報で行う（mmproj のない版は一覧に出ない）。新しい依存はない。
 
+## 2026-12-08（AIの返答の形を固定する）
+
+- Opuさんの希望：決まった JSON の形で返させると、ローカルモデルでも安定する。あわせて、ローカルLLMにツールやWeb取得を許して情報が漏れる例（X の投稿）を見て、セキュリティ面でも堅牢でありたい。
+- 決めたこと：全ての送り先で、各社の「決まった形で返す」機能に同じ JSON スキーマ（EXTRACTION_SCHEMA）を渡す。返答の検証（validate_extraction）と、合わないものを捨てる処理はそのまま残す。詳しくは design.md §5.3。
+- 各社の項目名は公式の説明で確かめた（Anthropic：output_config.format、Bedrock Converse：outputConfig.textFormat、Gemini：SDK の responseJsonSchema、OpenAI Responses：text.format、Ollama：format、LM Studio：response_format）。Gemini の新しい説明は Interactions API 中心になっていて、generateContent の responseJsonSchema は SDK の例でしか確かめられていない。実機で 400 になったら直す。
+- 堅牢性：このアプリはAIにツールを一切渡していない（画像1枚と指示文だけ）。AIの返答は4つの文字列として表に入るだけで、命令として実行されることはない。テストで全送り先の依頼を確かめるようにした。
+- テストは358件通過（ほかに1件は Windows だけ）。
+

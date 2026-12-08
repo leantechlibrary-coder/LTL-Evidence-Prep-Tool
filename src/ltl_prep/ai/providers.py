@@ -1,18 +1,23 @@
 """6つのAIプロバイダ（Anthropic / OpenAI / Google / Bedrock / Ollama / LM Studio）への依頼と返答の読み取り。
 
 どのプロバイダも「PNG画像1枚と指示文を送り、JSONの文字列を受け取る」という同じ形にそろえる。
-返答の中身の検証は core.schedule.validate_extraction が行う（ここでは文字列を取り出すだけ）。
+- 返答の形は、各社・ローカルの「決まった形で返す」機能（JSON スキーマ）で EXTRACTION_SCHEMA に固定する。
+- それでも返答の中身は core.schedule.validate_extraction で必ず検証し、合わなければ使わない。
+- AIには画像と指示文だけを渡す。ツール（関数呼び出し・Web検索・ファイル操作など）は一切渡さない。
 """
 from __future__ import annotations
 
 import base64
+import json
 import re
 from dataclasses import dataclass
 from urllib.parse import quote
 
 from ltl_prep.ai import endpoints, http
 from ltl_prep.ai.bedrock_key import parse_short_term_key
-from ltl_prep.core.schedule import EXTRACTION_PROMPT, validate_extraction
+from ltl_prep.core.schedule import (
+    EXTRACTION_PROMPT, EXTRACTION_SCHEMA, EXTRACTION_SCHEMA_NAME, validate_extraction,
+)
 
 ANTHROPIC, OPENAI, GOOGLE, BEDROCK, OLLAMA = "anthropic", "openai", "google", "bedrock", "ollama"
 LMSTUDIO = "lmstudio"
@@ -40,6 +45,7 @@ DEFAULT_MODELS = {
 # 思考を伴うモデルでも返答が途中で切れないよう余裕を持たせる（返答自体は短い）
 MAX_OUTPUT_TOKENS = 4096
 CLOUD_TIMEOUT = 120.0
+BEDROCK_TIMEOUT = 180.0   # Bedrock は新しいスキーマの初回に準備の時間がかかる（最大90秒ほど）
 OLLAMA_TIMEOUT = 600.0
 LOCAL_TIMEOUT = OLLAMA_TIMEOUT
 
@@ -105,6 +111,7 @@ def build_request(provider: str, model: str, key: str, png: bytes, prompt: str =
             {
                 "model": model,
                 "max_tokens": MAX_OUTPUT_TOKENS,
+                "output_config": {"format": {"type": "json_schema", "schema": EXTRACTION_SCHEMA}},
                 "messages": [{"role": "user", "content": [
                     {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": img}},
                     {"type": "text", "text": prompt},
@@ -120,6 +127,8 @@ def build_request(provider: str, model: str, key: str, png: bytes, prompt: str =
                 "model": model,
                 "max_output_tokens": MAX_OUTPUT_TOKENS,
                 "store": False,
+                "text": {"format": {"type": "json_schema", "name": EXTRACTION_SCHEMA_NAME,
+                                    "schema": EXTRACTION_SCHEMA, "strict": True}},
                 "input": [{"role": "user", "content": [
                     {"type": "input_image", "image_url": f"data:image/png;base64,{img}"},
                     {"type": "input_text", "text": prompt},
@@ -136,7 +145,9 @@ def build_request(provider: str, model: str, key: str, png: bytes, prompt: str =
                     {"inline_data": {"mime_type": "image/png", "data": img}},
                     {"text": prompt},
                 ]}],
-                "generationConfig": {"responseMimeType": "application/json", "maxOutputTokens": MAX_OUTPUT_TOKENS},
+                "generationConfig": {"responseMimeType": "application/json",
+                                     "responseJsonSchema": EXTRACTION_SCHEMA,
+                                     "maxOutputTokens": MAX_OUTPUT_TOKENS},
             },
             CLOUD_TIMEOUT,
         )
@@ -151,8 +162,12 @@ def build_request(provider: str, model: str, key: str, png: bytes, prompt: str =
                     {"text": prompt},
                 ]}],
                 "inferenceConfig": {"maxTokens": MAX_OUTPUT_TOKENS},
+                # Bedrock はスキーマを JSON の文字列で渡す
+                "outputConfig": {"textFormat": {"type": "json_schema", "structure": {"jsonSchema": {
+                    "schema": json.dumps(EXTRACTION_SCHEMA, ensure_ascii=False), "name": EXTRACTION_SCHEMA_NAME,
+                }}}},
             },
-            CLOUD_TIMEOUT,
+            BEDROCK_TIMEOUT,
         )
     if not is_allowed_local_model(provider, model):
         raise ValueError(f"{DISPLAY_NAMES[provider]} で使えるのは Gemma 系・Qwen 系の画像対応モデルだけです。")
@@ -166,6 +181,8 @@ def build_request(provider: str, model: str, key: str, png: bytes, prompt: str =
                 "stream": False,
                 "temperature": 0,
                 "max_tokens": MAX_OUTPUT_TOKENS,
+                "response_format": {"type": "json_schema", "json_schema": {
+                    "name": EXTRACTION_SCHEMA_NAME, "strict": True, "schema": EXTRACTION_SCHEMA}},
                 "messages": [{"role": "user", "content": [
                     {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{img}"}},
                     {"type": "text", "text": prompt},
@@ -180,7 +197,7 @@ def build_request(provider: str, model: str, key: str, png: bytes, prompt: str =
         {
             "model": model,
             "stream": False,
-            "format": "json",
+            "format": EXTRACTION_SCHEMA,   # Ollama はスキーマを渡すとその形で返す
             "messages": [{"role": "user", "content": prompt, "images": [img]}],
         },
         OLLAMA_TIMEOUT,
