@@ -174,6 +174,114 @@ def test_fit_cropbox_rejects_crop_outside_paper():
         pagebox.fit_cropbox_to_mediabox(doc, 0)
 
 
+_OCR_CHARS = "領収書運賃料金合計税込交通事故証明書東京都多摩区日時場所甲乙丙005123-－！’ABC"
+
+
+def _make_ocr_like(path, seed=0, n=60):
+    """OCR済みスキャンに似せたページ：見えない文字（3 Tr）が、極端な横幅の伸縮（Tz）や
+    大小ばらばらの文字の大きさで散らばっている。MuPDF の検索が刻印を見落とした実例（2026-12-08、
+    墨消し済みの交通事故証明書）と同じ症状を出す。"""
+    import random
+    rnd = random.Random(seed)
+    doc = pymupdf.open()
+    pg = doc.new_page(width=594, height=840.6)
+    pg.insert_text((0, 0), " ", fontname="japan", fontsize=1)   # フォントを登録するだけ
+    fname = pg.get_fonts()[0][4]
+    ops = ["q BT 3 Tr"]
+    for _ in range(n):
+        tz = rnd.choice([0, 6.5, 63, 76, 96, 129, 144, 166, 186, 199])
+        fs = rnd.choice([1.68, 7, 8.4, 10, 16, 19, 61])
+        txt = "".join(rnd.choice(_OCR_CHARS) for _ in range(rnd.randint(1, 8)))
+        hexs = "".join(f"{ord(c):04X}" for c in txt)
+        ops.append(f"{tz} Tz /{fname} {fs} Tf 1 0 0 1 {rnd.uniform(20, 580):.2f} "
+                   f"{rnd.uniform(100, 830):.2f} Tm <{hexs}> Tj")
+    ops.append("ET Q")
+    doc.update_stream(pg.get_contents()[0], " ".join(ops).encode())
+    doc.save(str(path))
+    doc.close()
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2, 3, 6])
+def test_stamp_on_ocr_text_layer(tmp_path, seed):
+    """回帰（2026-12-08）：OCRの見えない文字層があるPDFで、刻印は入っているのに
+    ページ全体の検索（search_for）が見落とし、「右上から検出できません」で止まっていた。"""
+    src, dst = tmp_path / "s.pdf", tmp_path / "甲005.pdf"
+    _make_ocr_like(src, seed)
+    st.stamp_one(str(src), dst, "甲005")
+    with pymupdf.open(str(dst)) as doc:
+        page = doc[0]
+        assert st.verify_stamp(page, "甲005", 16)
+        drawn = [s for s in page.get_texttrace() if s["type"] == 0 and "LTL" in s["font"]]
+        assert "".join(chr(c[0]) for c in drawn[-1]["chars"]) == "甲005"
+
+
+def _page_with_text(text, point, render_mode=0, fontsize=16):
+    doc = pymupdf.open()
+    pg = doc.new_page()
+    pg.insert_text(point, text, fontname="japan", fontsize=fontsize, render_mode=render_mode)
+    return pymupdf.open("pdf", doc.tobytes())
+
+
+def test_verify_ignores_invisible_ocr_text_in_corner():
+    """右上に OCR の見えない「甲005」があっても、刻印が見えなければ合格にしない。"""
+    tw = st.stamp_text_length("甲005", 16)
+    doc = _page_with_text("甲005", (595 - 25 - tw, 30), render_mode=3)
+    assert doc[0].search_for("甲005")               # 文字としてはある
+    assert not st.verify_stamp(doc[0], "甲005", 16)  # でも見えない
+
+
+def test_verify_rejects_same_text_elsewhere():
+    doc = _page_with_text("甲005", (72, 400))
+    assert not st.verify_stamp(doc[0], "甲005", 16)
+
+
+def test_stamp_retries_with_flattened_page(tmp_path, monkeypatch):
+    """1回目の検証に通らなければ、1ページ目をまとめて描き直して押し直す。"""
+    calls = []
+    real = st.verify_stamp
+
+    def flaky(page, text, size, *a, **k):
+        calls.append(1)
+        return len(calls) > 1 and real(page, text, size, *a, **k)
+
+    monkeypatch.setattr(st, "verify_stamp", flaky)
+    src, dst = tmp_path / "s.pdf", tmp_path / "甲001.pdf"
+    make_pdf(src, pages=2, text="contract")
+    st.stamp_one(str(src), dst, "甲001")
+    assert len(calls) == 2
+    with pymupdf.open(str(dst)) as doc:
+        assert doc.page_count == 2 and "contract" in doc[0].get_text()
+        assert doc[0].get_xobjects()                  # 1ページ目は図にまとめた
+        assert real(doc[0], "甲001", 16)
+
+
+def test_stamp_failure_writes_nothing(tmp_path, monkeypatch):
+    monkeypatch.setattr(st, "verify_stamp", lambda *a, **k: False)
+    src, dst = tmp_path / "s.pdf", tmp_path / "甲001.pdf"
+    _make_blank(src)
+    with pytest.raises(RuntimeError):
+        st.stamp_one(str(src), dst, "甲001")
+    assert not dst.exists()
+
+
+@pytest.mark.parametrize("rotate", [0, 90, 180, 270])
+def test_flatten_keeps_appearance(rotate):
+    doc = pymupdf.open()
+    pg = doc.new_page(width=842, height=595)
+    pg.draw_rect(pymupdf.Rect(10, 10, 200, 100), color=(0, 0, 1), fill=(1, 1, 0))
+    pg.insert_text((50, 300), "Hello 証拠", fontname="japan", fontsize=20)
+    pg.add_highlight_annot(pymupdf.Rect(50, 280, 150, 305))
+    pg.set_rotation(rotate)
+    data = doc.tobytes()
+    before = pymupdf.open("pdf", data)[0]
+    flat = pymupdf.open("pdf", data)
+    st._flatten_first_page(flat)
+    after = pymupdf.open("pdf", flat.tobytes())[0]
+    assert after.rect == before.rect
+    a, b = before.get_pixmap(dpi=50).samples, after.get_pixmap(dpi=50).samples
+    assert sum(abs(x - y) for x, y in zip(a, b)) / len(a) < 2
+
+
 def test_subsetting_keeps_output_small(tmp_path):
     src, dst = tmp_path / "s.pdf", tmp_path / "甲001.pdf"
     _make_blank(src)
