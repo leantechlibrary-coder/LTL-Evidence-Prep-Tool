@@ -51,12 +51,16 @@ PR・main への push で、Windows 上のテスト → ビルドが動く。
 - `ltl-prep-<版>-win-x64.zip`：exe 一式
 - `THIRDPARTY_LICENSES.txt`：このビルドで作った第三者ライセンス一覧（中身の確認用）
 
-`v0.1.0` のようなタグを push すると、成果物を添付したリリースの下書きができる（公開は手動）。
+`v2.0.0` のようなタグを push すると、成果物を添付したリリースの下書きができる（公開は手動）。
 Store に出す版には必ずタグを打つ（「このソフトについて」のソースへのリンク先になる）。
 
 ## Store に出す前に置き換えるもの
 
-- `AppxManifest.xml` の Identity `Name` と `Publisher`：Partner Center の「Product identity」の値
+統合版は、Store の既存の出品「証拠番号付与ツール」（Store ID 9PM38HPWFNGJ）の**更新**として出す
+（購入済みの人に無料で届けるため。新しい出品は作らない）。
+
+- `AppxManifest.xml` の Identity `Name` と `Publisher`：**番号付与ツールの出品**の Partner Center「Product identity」の値
+  （1文字でも違うと別のアプリになり、購入済みの人に更新として届かない）
 - `AppxManifest.xml` の `DisplayName`：予約した名前と完全一致（今は「LTL 書証準備ツール」。
   変えるなら `gui/main_window.py` の `APP_TITLE` も合わせる。テストが一致を確かめている）
 
@@ -72,6 +76,8 @@ uv run --with pillow==13.0.0 python tools/make_icons.py <NotoSansCJK-Black.ttc> 
 `AppTileIcon_300x300.png` と `AppTileIcon_71x71.png` は Store の掲載用で、MSIX には入れない。
 
 ## 版を上げるとき
+
+統合版は 2.0.0 から始める（番号付与ツールの 1.x より上でないと、購入済みの人に更新として届かない）。
 
 `pyproject.toml` の `version` と `src/ltl_prep/__init__.py` の `__version__` を同じ値にする（テストが一致を確かめる）。
 マニフェストの `Version` は `0.0.0.0` のまま（build.ps1 が書き込む）。
