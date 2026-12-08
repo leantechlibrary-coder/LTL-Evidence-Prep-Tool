@@ -243,6 +243,41 @@ def build_plan(folder: str, records: list[tuple[str, str]]) -> list[Plan]:
 
 OUTPUT_SUFFIX = "_提出用"
 
+# 提出前に知らせる、PDFの見えにくい中身（レビュー M8）。証拠の改変にならないよう勝手には消さず、
+# 利用者が「メタデータだけ消す」を選べるようにする。
+_META_KEYS = ("author", "title", "subject", "keywords", "creator")
+
+
+def pdf_extras(path: str) -> list[str]:
+    """PDFが持つ、画面では見えにくい中身の種類（作成者などの情報・添付ファイル・注釈・JavaScript）。"""
+    found: list[str] = []
+    try:
+        with pymupdf.open(path) as doc:
+            if doc.needs_pass or doc.is_encrypted:
+                return []
+            meta = doc.metadata or {}
+            if any((meta.get(k) or "").strip() for k in _META_KEYS) or doc.get_xml_metadata().strip():
+                found.append("作成者などの情報")
+            if doc.embfile_count():
+                found.append("添付ファイル")
+            if any(page.first_annot is not None for page in doc):
+                found.append("注釈")
+            cat = doc.pdf_catalog()
+            names = doc.xref_get_key(cat, "Names")
+            if doc.xref_get_key(cat, "OpenAction")[0] != "null" or "JavaScript" in names[1]:
+                found.append("JavaScript・自動の動作")
+    except Exception:  # noqa: BLE001 — 読めないものは書き出しの段で失敗として出る
+        return []
+    return found
+
+
+def _copy_without_metadata(src: str, dest) -> None:
+    """作成者などの情報だけを消して新規保存する（ページ・注釈・添付はそのまま）。"""
+    with pymupdf.open(src) as doc:
+        doc.set_metadata({})
+        doc.del_xml_metadata()
+        safepath.save_pdf_new(doc, dest, garbage=1)
+
 
 def _merge_pdfs(source_paths: list[str], dest) -> None:
     """枝番束を1ファイルに結合（ページ連結）して新規保存する。"""
@@ -256,7 +291,8 @@ def _merge_pdfs(source_paths: list[str], dest) -> None:
         out.close()
 
 
-def execute(plans: list[Plan], src_folder: str) -> tuple[list[tuple[Plan, bool, str]], str]:
+def execute(plans: list[Plan], src_folder: str,
+            strip_metadata: bool = False) -> tuple[list[tuple[Plan, bool, str]], str]:
     """提出物一式を（元フォルダ名）_提出用 に生成する。元フォルダは一切変更しない。
     - 単独号証: 原本を正規名でコピー
     - 範囲表記: 枝番束を結合して範囲名で出力
@@ -282,7 +318,10 @@ def execute(plans: list[Plan], src_folder: str) -> tuple[list[tuple[Plan, bool, 
                 results.append((p, True, "結合完了"))
             else:
                 assert p.current_path
-                safepath.copy_new(p.current_path, dest)
+                if strip_metadata:
+                    _copy_without_metadata(p.current_path, dest)
+                else:
+                    safepath.copy_new(p.current_path, dest)
                 results.append((p, True, "リネーム完了"))
         except Exception as e:  # noqa: BLE001 - PDF破損等も含めて1件失敗で止めない
             results.append((p, False, f"失敗: {e}"))

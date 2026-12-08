@@ -19,7 +19,7 @@ from PyQt6.QtWidgets import (
     QPushButton, QVBoxLayout,
 )
 
-from ...ai import providers
+from ...ai import endpoints, providers
 from ...ai.bedrock_key import BedrockKeyError, parse_short_term_key
 from ...credentials import STORABLE
 from ..settings_store import READ_AI, READ_OCR
@@ -33,6 +33,13 @@ OLD_CONFIG = Path.home() / ".evidence_schedule_config.json"
 
 
 def describe_destination(provider: str) -> str:
+    text = _describe_destination(provider)
+    if providers.is_local(provider) and endpoints.is_remote_session():
+        text += "\n" + endpoints.REMOTE_SESSION_WARNING
+    return text
+
+
+def _describe_destination(provider: str) -> str:
     if provider == providers.OLLAMA:
         return ("このPCの中の Ollama で読み取ります。証拠の画像はPCの外に出ません。"
                 "精度と速度は、モデルとPCの性能によります。")

@@ -1352,3 +1352,41 @@ def test_unknown_license_keeps_app_usable(app, tmp_path, _no_modal_dialogs):
     w.close()
     w.deleteLater()
 
+
+
+def test_schedule_folder_locked_while_reading(app, win, tmp_path, monkeypatch):
+    """読み取り中はフォルダを替えられず、終わっても落ちない（レビュー H4）。"""
+    import threading
+    from ltl_prep.ai import batch
+    page = win.pages["schedule"]
+    first = _numbered_folder(tmp_path)
+    page.accept_input(str(first))
+    other = tmp_path / "other"
+    other.mkdir()
+    _numbered_folder(other, ("甲001.pdf",))
+    gate = threading.Event()
+
+    def slow_send(*a, **k):
+        gate.wait(5)
+        return {"content": [{"type": "text", "text": "{}"}]}
+    orig = batch.read_fields
+    monkeypatch.setattr(batch, "read_fields", lambda *a, **k: orig(*a, send=slow_send, **k))
+    page.start_ai([0, 1, 2], "anthropic", "m", "k")
+    assert not page.folder.isEnabled()
+    page.accept_input(str(other))
+    assert page.table.rowCount() == 4 and "読み取りが終わってから" in page.error.text()
+    gate.set()
+    _wait_idle(app, win.runner)
+    assert page.folder.isEnabled()
+
+
+def test_excepthook_keeps_app_running(app, monkeypatch):
+    """画面側の想定外の例外は知らせるだけで、プロセスを止めない（レビュー H4・M2）。"""
+    from ltl_prep.gui import app as app_mod
+    shown = []
+    monkeypatch.setattr(app_mod.QMessageBox, "warning", lambda *a, **k: shown.append(a[2]))
+    try:
+        raise ValueError("boom")
+    except ValueError as e:
+        app_mod._excepthook(type(e), e, e.__traceback__)
+    assert shown and "ValueError" in shown[0]

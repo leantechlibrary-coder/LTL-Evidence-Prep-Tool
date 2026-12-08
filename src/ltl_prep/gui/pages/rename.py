@@ -14,7 +14,7 @@ from pathlib import Path
 from PyQt6.QtCore import QTimer
 from PyQt6.QtGui import QColor, QFontDatabase
 from PyQt6.QtWidgets import (
-    QAbstractItemView, QHBoxLayout, QHeaderView, QLabel, QPlainTextEdit,
+    QAbstractItemView, QHBoxLayout, QHeaderView, QLabel, QMessageBox, QPlainTextEdit,
     QTableWidget, QTableWidgetItem,
 )
 
@@ -226,7 +226,45 @@ class RenamePage(Page):
         return any(p.will_output for p in getattr(self, "plans", []))
 
     def run(self) -> None:
-        self.start_job(Job(rename.execute, list(self.plans), self.folder.path()), self._done)
+        extras: list[tuple[str, list[str]]] = []
+        for p in self.plans:
+            if not p.will_output:
+                continue
+            for path in (p.source_paths or [p.current_path]):
+                found = rename.pdf_extras(path) if path else []
+                if found:
+                    extras.append((Path(path).name, found))
+        strip = False
+        if extras:
+            choice = self.ask_extras(extras)
+            if choice is None:
+                return
+            strip = choice
+        self.start_job(Job(rename.execute, list(self.plans), self.folder.path(), strip), self._done)
+
+    def ask_extras(self, extras: list[tuple[str, list[str]]]) -> bool | None:
+        """見えにくい中身を持つPDFを知らせる。戻り値: True＝作成者などの情報を消す、False＝そのまま、None＝やめる。"""
+        lines = [f"・{name}：{'・'.join(kinds)}" for name, kinds in extras[:MAX_ERRORS_SHOWN]]
+        if len(extras) > MAX_ERRORS_SHOWN:
+            lines.append(f"…ほか{len(extras) - MAX_ERRORS_SHOWN}件")
+        box = QMessageBox(self)
+        box.setWindowTitle("提出前の確認")
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setText("次のPDFは、画面では見えにくい中身を持っています。そのまま裁判所と相手方に渡ります。\n\n"
+                    + "\n".join(lines)
+                    + "\n\n「作成者などの情報を消す」を選ぶと、作成者・タイトルなどの情報だけを消して書き出します"
+                      "（注釈・添付ファイルは証拠の一部なので消しません。必要なら元のPDFを直してください）。")
+        strip_b = box.addButton("作成者などの情報を消す", QMessageBox.ButtonRole.AcceptRole)
+        keep_b = box.addButton("そのまま書き出す", QMessageBox.ButtonRole.AcceptRole)
+        box.addButton("やめる", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(strip_b)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked is strip_b:
+            return True
+        if clicked is keep_b:
+            return False
+        return None
 
     def _done(self, res) -> None:
         results, out_dir = res

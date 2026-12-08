@@ -280,11 +280,16 @@ def extract_fields(provider: str, model: str, key: str, png: bytes, send=http.se
 
 # ---- Ollama のモデル一覧 -----------------------------------------------------
 
+# 一覧で見るモデルの数の上限。このPCのポートに別のプログラムが居座っていて数千件を返しても、
+# 問い合わせを数千回くり返さないように（レビュー M5）
+MAX_LOCAL_MODELS = 100
+
 def list_ollama_vision_models(send=http.send_json) -> list[str]:
     """このPCの Ollama に入っているモデルのうち、許可した系統で画像に対応するものだけを返す。"""
     tags = send(endpoints.OLLAMA_BASE + "/api/tags", None, {}, 10.0, method="GET")
     names = []
-    for m in tags.get("models", []) if isinstance(tags, dict) else []:
+    models = tags.get("models", []) if isinstance(tags, dict) else []
+    for m in models[:MAX_LOCAL_MODELS] if isinstance(models, list) else []:
         name = m.get("name") if isinstance(m, dict) else None
         if not isinstance(name, str) or not is_valid_model_name(OLLAMA, name):
             continue
@@ -324,7 +329,7 @@ def list_lmstudio_vision_models(send=http.send_json) -> list[str]:
         def key(m):
             return m.get("id")
     names = []
-    for m in entries if isinstance(entries, list) else []:
+    for m in entries[:MAX_LOCAL_MODELS] if isinstance(entries, list) else []:
         if not isinstance(m, dict):
             continue
         name = key(m)

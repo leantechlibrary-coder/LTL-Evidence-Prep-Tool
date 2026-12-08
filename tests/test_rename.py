@@ -280,3 +280,21 @@ def test_xlsx_with_huge_declared_range_reads_quickly(tmp_path):
     path = tmp_path / "bomb.xlsx"
     wb.save(path)
     assert rename_input.read_records(str(path)) == [("甲1", "契約書")]
+
+
+def test_pdf_extras_and_strip_metadata(tmp_path):
+    """作成者などの情報・添付・注釈を知らせ、選べば作成者などの情報だけ消す（レビュー M8）。"""
+    src_dir = tmp_path / "src"; src_dir.mkdir()
+    doc = pymupdf.open(); p = doc.new_page()
+    p.add_text_annot((50, 50), "メモ")
+    doc.embfile_add("a.txt", b"x")
+    doc.set_metadata({"author": "担当 太郎", "title": "依頼者名_陳述書下書き.docx"})
+    doc.save(str(src_dir / "甲001.pdf")); doc.close()
+    path = str(src_dir / "甲001.pdf")
+    assert rename.pdf_extras(path) == ["作成者などの情報", "添付ファイル", "注釈"]
+    plans = rename.build_plan(str(src_dir), [("甲1", "契約書")])
+    results, out_dir = rename.execute(plans, str(src_dir), strip_metadata=True)
+    assert results[0][1]
+    with pymupdf.open(os.path.join(out_dir, "甲001 契約書.pdf")) as out:
+        assert not out.metadata.get("author") and not out.metadata.get("title")
+        assert out.embfile_count() == 1 and out[0].first_annot is not None

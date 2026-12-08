@@ -50,3 +50,25 @@ def is_allowed_url(url: str) -> bool:
     if parts.scheme == "http":
         return host in _LOOPBACK_HOSTS and parts.port in _LOOPBACK_PORTS
     return False
+
+
+def is_remote_session() -> bool:
+    """リモートデスクトップで接続しているか（Windows の GetSystemMetrics(SM_REMOTESESSION)）。
+
+    1台を複数人で使う Windows（リモートデスクトップのサーバーなど）では 127.0.0.1 が全員で
+    共有され、ほかの利用者が先に 11434・1234 番を開いていると、画像がその人のプログラムに届く
+    （レビュー M5）。通信はしない。
+    """
+    import sys
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+        return bool(ctypes.windll.user32.GetSystemMetrics(0x1000))
+    except Exception:  # noqa: BLE001 — 調べられなければ警告しない
+        return False
+
+
+REMOTE_SESSION_WARNING = ("※リモートデスクトップで接続しています。1台を複数人で使うPC（リモートデスクトップの"
+                          "サーバーなど）では、ほかの利用者のプログラムに画像が届くおそれがあります。"
+                          "その場合は、このPCの中のAIを使わないでください。")
