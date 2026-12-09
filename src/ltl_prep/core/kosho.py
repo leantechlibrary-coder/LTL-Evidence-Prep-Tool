@@ -38,8 +38,10 @@ def normalize_alnum(text: str) -> str:
     return str(text).translate(_FW_ALNUM)
 
 
-# 枝番区切りのゆらぎ: ハイフン各種 / 長音 / の。'-' は先頭に置く。
-_BRANCH_SEP = "-ー‐−–—－の"
+# 枝番区切りのゆらぎ: ハイフン各種 / 長音（半角の「ｰ」も）/ の。'-' は先頭に置く。
+# 全角・半角どちらで書いても、書き出すときは半角の「-」にそろえる。
+BRANCH_SEP = "-ー‐‑−–—―﹣－ｰの"
+_BRANCH_SEP = BRANCH_SEP
 # 桁数の上限。本番号は6桁、枝番は3桁まで（Python は4300桁を超える数字を int にできず、
 # 巨大な数は範囲の展開でメモリを使い切るため。レビュー M1・M2）
 MAX_NUMBER_DIGITS = 6
@@ -55,7 +57,9 @@ _KOSHO_RE = re.compile(
     r"(?:\s*[" + _BRANCH_SEP + r"]\s*" + _BRANCH + r")?"
 )
 # 範囲枝番（甲001-1~20 等）は未対応。検出したら拾わない。
-_RANGE_MARK = ("~", "〜", "～")
+# 範囲の「~」のゆらぎ（半角・全角・波ダッシュ・数学のチルダ）。書き出すときは半角の「~」にそろえる。
+_RANGE_MARK = ("~", "〜", "～", "∼", "⁓")
+RANGE_CHARS = "".join(_RANGE_MARK)
 # 範囲表記の判定: 先頭号証トークンの直後（空白のみ挟んで）に範囲マークが続くか。
 # 標目内のチルダ（甲005 …令和5年～6年…）は別テキストを挟むのでここに該当しない。
 _RANGE_AFTER_TOKEN = re.compile(r"^\s*[" + re.escape("".join(_RANGE_MARK)) + r"]")
@@ -110,7 +114,7 @@ def parse_kosho(text: str) -> Kosho | None:
 _RANGE_RE = re.compile(
     r"^\s*([甲乙丙丁])\s*([A-Za-z]?)\s*(?:第)?\s*" + _NUM + r"\s*(?:号証)?"
     r"\s*[" + _BRANCH_SEP + r"]\s*0*([0-9]{1,9})(?![0-9])"      # lo 枝番
-    r"\s*[~〜～]\s*0*([0-9]{0,9})(?![0-9])"                        # ~ hi 枝番（空＝開いた表記）
+    r"\s*[" + re.escape(RANGE_CHARS) + r"]\s*0*([0-9]{0,9})(?![0-9])"                        # ~ hi 枝番（空＝開いた表記）
 )
 
 
