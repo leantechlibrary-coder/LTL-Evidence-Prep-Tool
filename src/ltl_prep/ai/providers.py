@@ -18,7 +18,8 @@ from urllib.parse import quote
 from ltl_prep.ai import endpoints, http
 from ltl_prep.ai.bedrock_key import parse_short_term_key
 from ltl_prep.core.schedule import (
-    EXTRACTION_PROMPT, EXTRACTION_SCHEMA, EXTRACTION_SCHEMA_NAME, validate_extraction,
+    EXTRACTION_PROMPT, EXTRACTION_SCHEMA, EXTRACTION_SCHEMA_NAME, OCR_HINT_HEAD, OCR_HINT_MAX, OCR_HINT_TAIL,
+    validate_extraction,
 )
 
 ANTHROPIC, OPENAI, GOOGLE, BEDROCK, OLLAMA = "anthropic", "openai", "google", "bedrock", "ollama"
@@ -268,12 +269,21 @@ def extract_text(provider: str, resp: dict) -> str:
     raise ValueError(f"未対応のプロバイダです: {provider}")
 
 
-def extract_fields(provider: str, model: str, key: str, png: bytes, send=http.send_json) -> dict:
-    """画像1枚から証拠説明書の4項目を取り出す。検証に通らなければ ExtractionError。
+def prompt_with_ocr(ocr_text: str) -> str:
+    """指示文に、PC内のOCRで読んだ文字を添える（最大 OCR_HINT_MAX 文字。空なら添えない）。"""
+    t = (ocr_text or "").replace("<<<", "").replace(">>>", "").strip()[:OCR_HINT_MAX]
+    if not t:
+        return EXTRACTION_PROMPT
+    return EXTRACTION_PROMPT + OCR_HINT_HEAD + t + OCR_HINT_TAIL
 
-    send は通信関数（テストで差し替えるため）。
+
+def extract_fields(provider: str, model: str, key: str, png: bytes, send=http.send_json,
+                   ocr_text: str = "") -> dict:
+    """画像1枚から証拠説明書の項目を取り出す。検証に通らなければ ExtractionError。
+
+    send は通信関数（テストで差し替えるため）。ocr_text は添えるPC内のOCRの文字（呼ぶ側が送り先で決める）。
     """
-    req = build_request(provider, model, key, png)
+    req = build_request(provider, model, key, png, prompt_with_ocr(ocr_text))
     resp = send(req.url, req.payload, req.headers, req.timeout)
     return validate_extraction(extract_text(provider, resp))
 

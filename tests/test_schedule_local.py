@@ -35,8 +35,11 @@ LETTER = [((400, 70), "令和6年3月15日", 11), ((72, 100), "株式会社東�
 
 def test_letter_text_layer(tmp_path):
     d = sl.draft_pdf(_pdf(tmp_path / "a.pdf", LETTER), use_ocr=False)
-    assert (d.title, d.date, d.author, d.purpose) == ("通知書", "2024年3月15日", "株式会社山田商事", "通知の事実")
-    assert {"title", "date", "author", "purpose"} <= d.sure
+    assert (d.title, d.date, d.author) == ("通知書", "2024年3月15日", "株式会社山田商事")
+    assert d.purpose == "株式会社山田商事が株式会社東西物産に対し令和6年3月15日付けで通知書を送付した事実"
+    assert {"title", "date", "author"} <= d.sure
+    assert "purpose" not in d.sure       # ひな形に差し込んだ文は人に確かめてもらう
+    assert d.remark == ""                # 文字で作ったPDFは「紙を電子化」を入れない
     assert not d.by_ocr
 
 
@@ -57,7 +60,7 @@ def test_contract_parties_both_become_author(tmp_path):
     assert d.title == "業務委託契約書"
     assert d.author == "株式会社山田商事・合同会社みなと企画"
     assert "author" not in d.sure
-    assert d.purpose == "業務委託契約の成立"
+    assert d.purpose == "株式会社山田商事と合同会社みなと企画が令和6年4月1日、業務委託契約を締結した事実"
 
 
 def test_mail_from_line(tmp_path):
@@ -78,7 +81,8 @@ def test_person_author_is_left_empty(tmp_path):
 
 def test_image_only_without_ocr_is_empty(tmp_path):
     d = sl.draft_pdf(_pdf(tmp_path / "a.pdf", LETTER, image_only=True), use_ocr=False)
-    assert d.fields() == {"title": "", "date": "", "author": "", "purpose": ""}
+    assert d.fields() == {"title": "", "date": "", "author": "", "purpose": "", "remark": "紙を電子化"}
+    assert d.scanned
 
 
 def test_source_pdf_is_not_changed(tmp_path):
@@ -125,3 +129,149 @@ def test_letter_image_only_by_ocr(tmp_path):
     assert d.date == "2024年3月15日"
     assert d.author == "株式会社山田商事"
     assert d.sure == set()     # OCR で読んだ欄は全部、人に確かめてもらう
+
+
+# --- 日付（漢数字・役割・頃作成） ---------------------------------------------------
+
+@pytest.mark.parametrize("text,want", [
+    ("令和六年三月十五日", (2024, 3, 15)),
+    ("平成三十一年四月三十日", (2019, 4, 30)),
+    ("令和元年五月一日", (2019, 5, 1)),
+    ("二〇二四年十二月一日", (2024, 12, 1)),
+])
+def test_kanji_dates(text, want):
+    assert sl._dates_in(text) == [want]
+
+
+def test_kanji_article_is_not_a_date():
+    assert sl.find_dates("第三十一条") == []
+
+
+def test_invalid_dates_are_dropped():
+    import datetime as dt
+    today = dt.date(2026, 12, 8)
+    assert sl.find_dates("令和6年2月30日", today) == []          # ない日付
+    assert sl.find_dates("令和元年4月1日", today) == []           # 令和の前
+    assert sl.find_dates("2030年1月1日", today) == []             # 今日より後
+
+
+def test_month_only_date_becomes_remark():
+    lines = [sl.Line("契約書", 0.4, 0.1, 0.6, 0.13, 18), sl.Line("令和6年3月吉日", 0.6, 0.2, 0.9, 0.22, 11)]
+    date, sure, note = sl.guess_date(lines)
+    assert date == "2024年3月1日" and not sure and note == "R6.3頃作成"
+
+
+def test_payment_deadline_is_not_the_date():
+    lines = [sl.Line("お支払期限 令和6年3月31日", 0.6, 0.1, 0.9, 0.12, 10),
+             sl.Line("発行日 令和6年3月1日", 0.6, 0.13, 0.9, 0.15, 10)]
+    assert sl.guess_date(lines)[:2] == ("2024年3月1日", True)
+
+
+def test_birthday_only_gives_no_date():
+    lines = [sl.Line("生年月日 昭和50年1月2日", 0.1, 0.3, 0.5, 0.32, 10)]
+    assert sl.guess_date(lines)[0] == ""
+
+
+# --- 金額・宛名・種類・立証趣旨 -----------------------------------------------------
+
+def test_receipt_purpose_template(tmp_path):
+    lines = [((250, 80), "領収書", 20), ((72, 130), "株式会社青葉物産 様", 12),
+             ((72, 170), "金3,000,000円", 14), ((72, 215), "上記正に領収いたしました。", 11),
+             ((380, 260), "令和6年3月15日", 11), ((380, 280), "株式会社山田商事", 11)]
+    d = sl.draft_pdf(_pdf(tmp_path / "a.pdf", lines), use_ocr=False)
+    assert (d.kind, d.amount, d.addressee) == ("領収書", "300万円", "株式会社青葉物産")
+    assert d.purpose == "株式会社山田商事が株式会社青葉物産から300万円を受領した事実"
+
+
+def test_purpose_falls_back_when_values_missing():
+    assert sl.build_purpose("領収書", "領収書", "", "", "300万円", "") == ("支払の事実", True)
+
+
+def test_kind_from_body_when_title_missing():
+    lines = [sl.Line("下記のとおりご請求申し上げます。", 0.1, 0.3, 0.8, 0.32, 10)]
+    assert sl.guess_kind(lines, "") == "請求書"
+
+
+def test_amount_format():
+    lines = [sl.Line("ご請求金額 ¥452,800", 0.1, 0.3, 0.8, 0.32, 10), sl.Line("内消費税 41,163円", 0.1, 0.4, 0.8, 0.42, 10)]
+    assert sl.guess_amount(lines) == "452,800円"
+
+
+# --- 作成者の取り方 -----------------------------------------------------------------
+
+def test_statement_signer_name(tmp_path):
+    lines = [((250, 80), "陳述書", 20), *[((72, 130 + 16 * k), BODY, 10) for k in range(20)],
+             ((360, 600), "令和6年5月1日", 11), ((360, 620), "氏名 佐藤花子 印", 11)]
+    d = sl.draft_pdf(_pdf(tmp_path / "a.pdf", lines), use_ocr=False)
+    assert d.author == "佐藤花子" and "author" not in d.sure
+
+
+def test_medical_certificate_author(tmp_path):
+    lines = [((250, 80), "診断書", 20), ((72, 130), "氏名 佐藤花子", 11), ((72, 150), "傷病名 頸椎捻挫", 11),
+             ((360, 300), "令和6年5月1日", 11), ((360, 320), "青葉クリニック", 11), ((360, 340), "医師 山本太郎", 11)]
+    d = sl.draft_pdf(_pdf(tmp_path / "a.pdf", lines), use_ocr=False)
+    assert d.author == "青葉クリニック山本太郎医師"
+
+
+def test_last_page_gives_date_and_parties(tmp_path):
+    doc = pymupdf.open()
+    p = doc.new_page()
+    p.insert_text((200, 80), "賃貸借契約書", fontsize=18, fontname="japan")
+    for k in range(20):
+        p.insert_text((72, 140 + 16 * k), BODY, fontsize=10, fontname="japan")
+    q = doc.new_page()
+    for (x, y), t in (((72, 500), "令和6年3月15日"), ((300, 530), "甲 株式会社山田商事"), ((300, 560), "乙 合同会社みなと企画")):
+        q.insert_text((x, y), t, fontsize=11, fontname="japan")
+    path = tmp_path / "a.pdf"
+    doc.save(str(path))
+    d = sl.draft_pdf(str(path), use_ocr=False)
+    assert d.date == "2024年3月15日"
+    assert d.author == "株式会社山田商事・合同会社みなと企画"
+    assert d.purpose == "株式会社山田商事と合同会社みなと企画が令和6年3月15日、賃貸借契約を締結した事実"
+
+
+def test_paper_remark_can_be_turned_off(tmp_path):
+    d = sl.draft_pdf(_pdf(tmp_path / "a.pdf", LETTER, image_only=True), use_ocr=False, paper_remark=False)
+    assert d.remark == ""
+
+
+# --- 読み違いの補正 -----------------------------------------------------------------
+
+@pytest.mark.parametrize("raw,want", [
+    ("口ーン", "ローン"), ("サ一ビス", "サービス"), ("株式会杜山田", "株式会社山田"), ("合同金社みなと", "合同会社みなと"),
+    ("工事", "工事"), ("人口", "人口"), ("山口", "山口"), ("2O24", "2024"), ("御中<ださい", "御中<ださい"),
+    ("お<ださい", "おください"),
+])
+def test_fix_confusions(raw, want):
+    assert sl.fix_confusions(raw) == want
+
+
+# --- スキャナの文字層・印影（OCR） ----------------------------------------------------
+
+def _scanner_layer_pdf(path, lines, wrong):
+    """画像の上に、わざと字を変えた見えない文字層を重ねたPDF（スキャナのOCR層のまね）。"""
+    src = pymupdf.open(_pdf(path.with_name("src.pdf"), lines))
+    pix = src[0].get_pixmap(dpi=200)
+    doc = pymupdf.open()
+    q = doc.new_page()
+    q.insert_image(q.rect, pixmap=pix)
+    for (x, y), text, size in lines:
+        q.insert_text((x, y), wrong.get(text, text), fontsize=size, fontname="japan", render_mode=3)
+    doc.save(str(path))
+    return str(path)
+
+
+def test_scanner_layer_is_detected(tmp_path):
+    path = _scanner_layer_pdf(tmp_path / "a.pdf", LETTER, {"通知書": "通知害"})
+    with pymupdf.open(path) as doc:
+        assert sl.is_scanned_page(doc[0]) and sl._has_scanner_layer(doc[0])
+
+
+@needs_models
+def test_scanner_layer_is_checked_with_own_ocr(tmp_path):
+    path = _scanner_layer_pdf(tmp_path / "a.pdf", LETTER, {"通知書": "通知害", "株式会社山田商事": "株式会杜山田商事"})
+    d = sl.draft_pdf(path, use_ocr=True)
+    assert d.title == "通知書"
+    assert d.author == "株式会社山田商事"
+    assert d.remark == "紙を電子化"
+    assert d.sure == set()

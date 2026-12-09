@@ -40,6 +40,43 @@ class AppSettings:
         self.q.setValue("read/mode", value)
         self.q.sync()
 
+    # --- 証拠説明書の下書きの書き方 ---
+    def _flag(self, key: str, default: bool) -> bool:
+        v = self.q.value(key, default)
+        if isinstance(v, str):
+            return v.lower() in ("1", "true", "yes")
+        return bool(v)
+
+    @property
+    def paper_remark(self) -> bool:
+        """紙のスキャンと判定したPDFの備考に「紙を電子化」を入れる（既定オン。最高裁の記載例どおり）。"""
+        return self._flag("schedule/paper_remark", True)
+
+    @paper_remark.setter
+    def paper_remark(self, value: bool) -> None:
+        self.q.setValue("schedule/paper_remark", bool(value))
+        self.q.sync()
+
+    @property
+    def old_style(self) -> bool:
+        """旧法事件（2026年5月20日以前に提起）の書式：「原本・写しの別」の列を書き、電磁的記録の注記を入れない。"""
+        return self._flag("schedule/old_style", False)
+
+    @old_style.setter
+    def old_style(self, value: bool) -> None:
+        self.q.setValue("schedule/old_style", bool(value))
+        self.q.sync()
+
+    @property
+    def ocr_text_to_cloud(self) -> bool:
+        """AIで読み取るとき、PC内のOCRの文字をクラウドのAIにも添える（既定オフ。PC内のAIには常に添える）。"""
+        return self._flag("ai/ocr_text_cloud", False)
+
+    @ocr_text_to_cloud.setter
+    def ocr_text_to_cloud(self, value: bool) -> None:
+        self.q.setValue("ai/ocr_text_cloud", bool(value))
+        self.q.sync()
+
     # --- 証拠説明書の画面のプレビューの幅 ---
     @property
     def preview_share(self) -> int:

@@ -21,6 +21,7 @@ class ItemResult:
     fields: dict | None = None     # 成功時：title / author / date（和暦にしたもの）/ purpose
     error: str = ""                # 失敗時：備考に書く理由（短く）
     detail: str = ""               # 失敗時：画面に出す詳しい理由（AIサービスが返した文など）
+    scanned: bool | None = None    # 紙のスキャンか（備考の「紙を電子化」用。PCの中で調べる）
 
 
 @dataclass
@@ -65,12 +66,39 @@ def _fatal_base(exc: Exception, provider: str, name: str) -> str | None:
     return None
 
 
+def wants_ocr_text(provider: str, cloud_too: bool) -> bool:
+    """PC内のOCRの文字を添えるか。PC内のAIには添える。クラウドには、設定で選んだときだけ。"""
+    return providers.is_local(provider) or cloud_too
+
+
+def _scanned(path: str) -> bool | None:
+    try:
+        import pymupdf
+
+        from ltl_prep.core import schedule_local
+        with pymupdf.open(path) as doc:
+            return schedule_local.is_scanned_page(doc[0])
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _ocr_text_for(path: str) -> str:
+    try:
+        from ltl_prep.core import schedule_local
+        return schedule_local.page_text(path)
+    except Exception:  # noqa: BLE001 — 読めなければ添えない（画像だけで読む）
+        return ""
+
+
 def read_fields(paths: list[str], provider: str, model: str, key: str,
                 progress=None, should_stop=lambda: False,
-                send=http.send_json, render=render_first_page_png) -> BatchResult:
-    """paths の各PDFの1ページ目をAIで読み、4項目を返す。
+                send=http.send_json, render=render_first_page_png,
+                with_ocr_text: bool = False, ocr_text=_ocr_text_for) -> BatchResult:
+    """paths の各PDFの1ページ目をAIで読み、項目を返す。
 
-    progress(済み件数, 全件数) を1件ごとに呼ぶ。send / render はテストで差し替えるため。
+    progress(済み件数, 全件数) を1件ごとに呼ぶ。send / render / ocr_text はテストで差し替えるため。
+    with_ocr_text なら、PC内のOCRで読んだ同じページの文字も添える（送る前の確認画面に出す）。
+    立証趣旨が空なら、宛名・金額・種類からひな形で組み立てる。
     """
     out = BatchResult()
     total = len(paths)
@@ -86,7 +114,8 @@ def read_fields(paths: list[str], provider: str, model: str, key: str,
             out.items.append(ItemResult(path, error="読み取り失敗（PDFを開けません）"))
             continue
         try:
-            fields = providers.extract_fields(provider, model, key, png, send=send)
+            hint = ocr_text(path) if with_ocr_text else ""
+            fields = providers.extract_fields(provider, model, key, png, send=send, ocr_text=hint)
         except ExtractionError:
             out.items.append(ItemResult(path, error="読み取り失敗（AIの返答が形式外）"))
             continue
@@ -113,8 +142,13 @@ def read_fields(paths: list[str], provider: str, model: str, key: str,
             out.items.append(ItemResult(path, error="読み取り失敗"))
             continue
         fields = dict(fields)
+        if not fields.get("purpose"):
+            from ltl_prep.core import schedule_local
+            fields["purpose"], _ = schedule_local.build_purpose(
+                fields.get("kind", ""), fields.get("title", ""), fields.get("author", ""),
+                fields.get("addressee", ""), fields.get("amount", ""), fields.get("date", ""))
         fields["date"] = to_wareki(fields.get("date", ""))
-        out.items.append(ItemResult(path, fields=fields))
+        out.items.append(ItemResult(path, fields=fields, scanned=_scanned(path)))
     if progress is not None:
         progress(len(out.items), total)
     return out
