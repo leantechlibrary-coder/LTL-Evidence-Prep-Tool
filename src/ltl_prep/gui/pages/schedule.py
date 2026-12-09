@@ -67,7 +67,8 @@ LOCAL_DONE_NOTE = "OCRの下書きです。PDFと見比べて仕上げてくだ�
 
 
 FORM_TIP = ("空のまま（既定）なら、電磁的記録として出す扱いになります（新法の書式）。"
-            "紙の原本を出す・写ししかないときだけ「原本」「写し」を選ぶと、標目に続けて書きます。")
+            "紙の原本を出す・写ししかないときだけ「原本」「写し」を選ぶと、標目の後ろに半角スペースを空けて書きます"
+            "（備考の「紙を電子化」は書きません）。")
 
 
 class FormDelegate(QStyledItemDelegate):
@@ -454,6 +455,15 @@ class SchedulePage(Page):
         self._dirty = True
         if not self._filling and item is not None and item.data(ROLE_GUESS):
             self._unmark_guess(item)   # 人が直した（確かめた）欄は色を消す
+        if item is not None and item.column() == COL["form"]:
+            self._drop_paper_remark(item.row())
+
+    def _drop_paper_remark(self, r: int) -> None:
+        """原本・写しを選んだ行は、備考の「紙を電子化」を消す（電磁的記録として出さないため）。"""
+        cur = self.cell(r, "remark")
+        new = schedule.remark_for_form(cur, self.cell(r, "form"))
+        if new != cur:
+            self.set_cell(r, "remark", new)
 
     def _mark_guess(self, item) -> None:
         item.setData(ROLE_GUESS, True)
@@ -688,6 +698,8 @@ class SchedulePage(Page):
             cur = ""
         parts = [p for p in cur.split("、") if p] if cur else []
         for p in (draft.remark.split("、") if draft.remark else []):
+            if p == schedule.PAPER_SCAN_REMARK and self.cell(r, "form") in ("原本", "写し"):
+                continue   # 原本・写しで出す行には書かない
             if p and p not in parts:
                 parts.append(p)
         new = "、".join(parts)

@@ -53,6 +53,7 @@ class EvidenceItem:
 
 
 FORMS = ("", "原本", "写し")
+PAPER_SCAN_REMARK = "紙を電子化"   # 紙をスキャンしたPDFの備考（schedule_local も同じ文を使う）
 
 
 def _label_and_key(stem: str):
@@ -408,11 +409,23 @@ def write_schedule_xlsx(items: list[EvidenceItem], out_dir, old_style: bool = Fa
 
 
 def title_with_form(title: str, form: str) -> str:
-    """新法の書式：原本・写しを出す行だけ、標目に続けて書く（「売買契約書」＋「原本」→「売買契約書原本」）。"""
-    title = title or ""
-    if form in ("原本", "写し") and not title.endswith(form):
-        return title + form
-    return title
+    """新法の書式：原本・写しを出す行だけ、標目の後ろに半角スペース1つを空けて書く
+    （「売買契約書」＋「原本」→「売買契約書 原本」）。見分けやすさのため（Opuさん決定）。
+    標目がすでに「原本」「写し」で終わっていれば、空白を「 」1つにそろえるだけにする。"""
+    title = (title or "").rstrip()
+    if form not in ("原本", "写し"):
+        return title
+    if title.endswith(form):
+        title = title[: -len(form)].rstrip()
+    return f"{title} {form}" if title else form
+
+
+def remark_for_form(remark: str, form: str) -> str:
+    """原本・写しを選んだ行は、備考の「紙を電子化」を書かない（電磁的記録として出さないため。Opuさん決定）。"""
+    if form not in ("原本", "写し") or not remark:
+        return remark
+    parts = [p for p in remark.split("、") if p.strip() and p.strip() != PAPER_SCAN_REMARK]
+    return "、".join(parts)
 
 
 def build_schedule_xlsx(items: list[EvidenceItem], old_style: bool = False) -> bytes:
@@ -476,10 +489,11 @@ def build_schedule_xlsx(items: list[EvidenceItem], old_style: bool = False) -> b
     for i, it in enumerate(items):
         r = start_row + i
         if old_style:
-            raw = (it.evidence_number, it.title, it.form, it.date, it.author, it.purpose, it.remark)
+            raw = (it.evidence_number, it.title, it.form, it.date, it.author, it.purpose,
+                   remark_for_form(it.remark, it.form))
         else:
             raw = (it.evidence_number, title_with_form(it.title, it.form), it.date, it.author, it.purpose, "",
-                   it.remark)
+                   remark_for_form(it.remark, it.form))
         values = [clean_text(v) for v in raw]
         for col, v in enumerate(values, 1):
             if col == 6 and not old_style:

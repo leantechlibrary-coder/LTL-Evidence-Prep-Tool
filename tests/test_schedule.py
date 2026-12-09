@@ -150,7 +150,7 @@ def test_form_goes_after_title_in_new_style():
     items = [S.EvidenceItem(path="a.pdf", evidence_number="甲001", title="売買契約書", form="原本"),
              S.EvidenceItem(path="b.pdf", evidence_number="甲002", title="領収書")]
     ws = openpyxl.load_workbook(io.BytesIO(S.build_schedule_xlsx(items))).active
-    assert ws["B12"].value == "売買契約書原本" and ws["B13"].value == "領収書"
+    assert ws["B12"].value == "売買契約書 原本" and ws["B13"].value == "領収書"
     assert "電磁的記録" in ws["A10"].value
 
 
@@ -163,7 +163,7 @@ def test_old_style_has_form_column_and_no_note():
     ws = openpyxl.load_workbook(io.BytesIO(S.build_schedule_xlsx(items, old_style=True))).active
     assert ws["A10"].value is None
     assert [ws.cell(12, c).value for c in range(1, 8)] == \
-        ["甲001", "売買契約書", "写し", "R6.3.15", "株式会社山田商事", "売買契約の成立", "紙を電子化"]
+        ["甲001", "売買契約書", "写し", "R6.3.15", "株式会社山田商事", "売買契約の成立", None]
     assert "写しの別" in ws["C11"].value
 
 
@@ -219,3 +219,32 @@ def test_xlsx_writes_merged_row_once(tmp_path):
     merged, _ = sc.merge_branches(_branch_items())
     ws = openpyxl.load_workbook(io.BytesIO(sc.build_schedule_xlsx([merged]))).active
     assert ws["A12"].value == "甲003-1~3" and ws["A13"].value is None
+
+
+@pytest.mark.parametrize("title, form, expected", [
+    ("売買契約書", "原本", "売買契約書 原本"),
+    ("売買契約書", "写し", "売買契約書 写し"),
+    ("売買契約書原本", "原本", "売買契約書 原本"),     # 手で付けてあっても二重にしない
+    ("売買契約書　 原本", "原本", "売買契約書 原本"),
+    ("売買契約書", "", "売買契約書"),
+    ("", "写し", "写し"),
+])
+def test_title_with_form_puts_half_width_space(title, form, expected):
+    assert sc.title_with_form(title, form) == expected
+
+
+@pytest.mark.parametrize("remark, form, expected", [
+    ("紙を電子化", "原本", ""),
+    ("紙を電子化、R6.3頃作成", "写し", "R6.3頃作成"),
+    ("同じ号証のPDFが複数あります（要確認）、紙を電子化", "原本", "同じ号証のPDFが複数あります（要確認）"),
+    ("紙を電子化", "", "紙を電子化"),           # 電磁的記録で出す行はそのまま
+])
+def test_remark_drops_paper_scan_for_original_or_copy(remark, form, expected):
+    assert sc.remark_for_form(remark, form) == expected
+
+
+def test_xlsx_new_style_drops_paper_scan_when_form_chosen():
+    items = [sc.EvidenceItem(path="a.pdf", evidence_number="甲001", title="契約書", form="原本", remark="紙を電子化"),
+             sc.EvidenceItem(path="b.pdf", evidence_number="甲002", title="領収書", remark="紙を電子化")]
+    ws = openpyxl.load_workbook(io.BytesIO(sc.build_schedule_xlsx(items))).active
+    assert ws["G12"].value is None and ws["G13"].value == "紙を電子化"

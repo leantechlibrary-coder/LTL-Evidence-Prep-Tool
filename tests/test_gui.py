@@ -1457,3 +1457,17 @@ def test_schedule_merge_and_split_branch_rows(app, win, tmp_path):
     assert not page.split_rows([0])
 
 
+
+
+def test_schedule_choosing_form_drops_paper_scan_remark(app, win, tmp_path):
+    d = _numbered_folder(tmp_path, names=("甲001.pdf", "甲002.pdf"))
+    page = win.pages["schedule"]
+    page.accept_input(str(d))
+    page.set_cell(0, "remark", "紙を電子化、R6.3頃作成")
+    page.set_cell(0, "form", "原本")
+    assert page.cell(0, "remark") == "R6.3頃作成"
+    # 原本・写しを選んだ行には、読み取りでも「紙を電子化」を足さない
+    from ltl_prep.core import schedule_local as sl
+    page.set_cell(1, "form", "写し")
+    page._fill_remark(1, sl.Draft("領収書", remark="紙を電子化", scanned=True))
+    assert page.cell(1, "remark") == ""
