@@ -1163,6 +1163,13 @@ def test_schedule_local_fills_empty_cells_and_marks_unsure(app, win, tmp_path, m
     page.set_cell(0, "author", "株式会社山田商事（本店）")
     assert page.guessed_keys(0) == {"date"}
     assert page.cancel_button.isHidden() and page.read_button.isEnabled()
+    # 読み直すと、黄色のままの欄だけ替わる（確かな結果なら色も消える）。直した欄は変えない
+    monkeypatch.setattr(sl, "draft_many", lambda paths, **k: [sl.DraftResult(paths[0], sl.Draft(
+        "領収書", "2024年3月16日", "別の会社", "支払の事実", sure={"title", "date", "purpose"}))])
+    assert page.start_local([0])
+    _wait_idle(app, win.runner)
+    assert page.cell(0, "date") == "2024年3月16日" and page.cell(0, "author") == "株式会社山田商事（本店）"
+    assert page.guessed_keys(0) == set()
 
 
 def test_close_asks_when_unsaved(app, win, tmp_path, _no_modal_dialogs):
@@ -1678,8 +1685,8 @@ def test_schedule_split_copies_content_entered_after_merge(app, win, tmp_path):
     assert "purpose" in page.guessed_keys(0) and "date" not in page.guessed_keys(0)
 
 
-def test_schedule_ai_fills_only_empty_cells(app, win, tmp_path, monkeypatch):
-    """AIの結果で入力した欄を上書きしない。埋めた欄は黄色にする（H5）。"""
+def test_schedule_ai_keeps_hand_edits(app, win, tmp_path, monkeypatch):
+    """AIの結果で手で入れた・直した欄を上書きしない。黄色のままの欄は読み直すと替わる（H5）。"""
     import json
     from ltl_prep.ai import batch
     page = win.pages["schedule"]
@@ -1700,6 +1707,16 @@ def test_schedule_ai_fills_only_empty_cells(app, win, tmp_path, monkeypatch):
     assert page.cell(0, "date") == "R5.4.1" and page.cell(0, "purpose") == "契約の成立"
     assert page.guessed_keys(0) == {"date", "purpose"}
     assert page.count_unchecked()[0] >= 2
+    # 読み直すと、黄色のままの欄は新しい結果に替わる。直して色が消えた欄は変えない
+    page.set_cell(0, "purpose", "契約の締結")
+    body2 = {"title": "契約書2", "author": "乙野", "date": "2023年5月1日", "purpose": "別の趣旨"}
+    monkeypatch.setattr(batch, "read_fields", lambda *a, **k: orig(
+        *a, send=lambda *x, **y: {"content": [{"type": "text", "text": json.dumps(body2, ensure_ascii=False)}]}, **k))
+    page.start_ai([0], "anthropic", "m", "k")
+    _wait_idle(app, win.runner)
+    assert page.cell(0, "title") == "売買契約書" and page.cell(0, "author") == "甲野太郎"
+    assert page.cell(0, "date") == "R5.5.1" and page.cell(0, "purpose") == "契約の締結"
+    assert page.guessed_keys(0) == {"date"}
 
 
 def test_schedule_same_folder_keeps_input(app, win, tmp_path):

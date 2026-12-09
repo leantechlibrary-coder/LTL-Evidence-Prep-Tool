@@ -704,6 +704,11 @@ class SchedulePage(Page):
         item.setData(Qt.ItemDataRole.BackgroundRole, None)
         item.setToolTip("")
 
+    def _fillable(self, r: int, key: str) -> bool:
+        """読み取りで入れてよい欄：空の欄か、黄色のまま（読み取った下書きで、まだ人が触っていない）の欄。"""
+        it = self.table.item(r, COL[key])
+        return not it.text().strip() or bool(it.data(ROLE_GUESS))
+
     def guessed_keys(self, r: int) -> set[str]:
         return {k for k in AI_KEYS if self.table.item(r, COL[k]).data(ROLE_GUESS)}
 
@@ -836,7 +841,7 @@ class SchedulePage(Page):
                     failed += 1
         finally:
             self._filling = False
-        msg = f"{ok}件を読み取り、空いていた{filled}欄を埋めました（黄色。PDFと見比べてください）。"
+        msg = f"{ok}件を読み取り、{filled}欄に入れました（黄色。PDFと見比べてください。手で入れた欄は変えていません）。"
         if failed:
             msg += f" {failed}件は読み取れなかったので、備考に理由を書きました。手で入力してください。"
         left = len(self._ai_rows) - len(res.items)
@@ -853,11 +858,12 @@ class SchedulePage(Page):
         self._update_ai_button()
 
     def _fill_ai_row(self, r: int, item) -> int:
-        """AIの結果で、空の欄だけを埋めて黄色にする（入力した欄は変えない。レビュー H5）。埋めた欄の数を返す。"""
+        """AIの結果を、空の欄と黄色のままの欄に入れて黄色にする。
+        手で入れた・直した欄は変えない（レビュー H5。読み直しても直したところは消えない）。入れた欄の数を返す。"""
         n = 0
         for k in AI_KEYS:
             v = (item.fields.get(k) or "").strip()
-            if not v or self.cell(r, k).strip():
+            if not v or not self._fillable(r, k):
                 continue
             self.set_cell(r, k, v)
             cell = self.table.item(r, COL[k])
@@ -920,13 +926,16 @@ class SchedulePage(Page):
                     continue
                 self._fill_remark(r, res.draft)
                 for k, v in res.draft.fields().items():
-                    if k == "remark" or not v or self.cell(r, k).strip():
-                        continue   # 分からない欄・入力済みの欄はそのまま
+                    if k == "remark" or not v or not self._fillable(r, k):
+                        continue   # 分からない欄・手で入れた（直した）欄はそのまま
                     self.set_cell(r, k, v)
                     filled += 1
+                    cell = self.table.item(r, COL[k])
                     if k not in res.draft.sure:
-                        self._mark_guess(self.table.item(r, COL[k]))
+                        self._mark_guess(cell)
                         unsure += 1
+                    elif cell.data(ROLE_GUESS):
+                        self._unmark_guess(cell)
         finally:
             self._filling = False
         msg = f"{len(results) - failed}件を読み取り、{filled}欄を埋めました。"
