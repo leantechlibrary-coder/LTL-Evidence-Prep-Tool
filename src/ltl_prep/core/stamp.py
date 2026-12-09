@@ -507,13 +507,14 @@ OUTPUT_SUFFIX = "_番号付"
 
 def execute_stamps(plan: List[dict], folder: str, font_size: int = 16,
                    font_color: Tuple[float, float, float] = (1, 0, 0),
-                   do_print: bool = True, progress=None) -> dict:
+                   do_print: bool = True, progress=None, out_dir: Optional[str] = None) -> dict:
     """plan_stamps / build_order_plan の plan どおりに一式を「元フォルダ名_番号付」へ出力する。
 
     1件の失敗では止めない。戻り値: {"output_dir", "files", "failed"}。
     progress(済み件数, 全件数) を渡すと1件ごとに呼ぶ。
+    out_dir（新しく作った空のフォルダ）を渡すと、そこへ書く（証拠一覧の作業フォルダの 2_番号付）。
     """
-    out_dir = safepath.make_output_dir(folder, OUTPUT_SUFFIX, safepath.STEP_STAMP)
+    out_dir = Path(out_dir) if out_dir else safepath.make_output_dir(folder, OUTPUT_SUFFIX, safepath.STEP_STAMP)
     files: List[str] = []
     failed: List[dict] = []
     total = len(plan)

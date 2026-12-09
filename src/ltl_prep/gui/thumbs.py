@@ -212,6 +212,12 @@ class PageGrid(QListWidget):
         self.viewport().update()
         self.marks_changed.emit()
 
+    def set_marks(self, starts) -> None:
+        """区切りをまとめて置く（前回の区切りを開き直すとき）。範囲外は捨てる。"""
+        self.marks = {int(s) for s in starts if 0 < int(s) < self.count()}
+        self.viewport().update()
+        self.marks_changed.emit()
+
     def clear_marks(self) -> None:
         if self.marks:
             self.marks.clear()

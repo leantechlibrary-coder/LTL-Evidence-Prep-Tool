@@ -310,16 +310,35 @@ def test_describe_ranges():
     assert describe_ranges(many).endswith("…ほか3件（ページ）")
 
 
-def test_split_page_end_to_end(app, win, tmp_path):
+def _open_detour(app, win, kind, path):
+    """PDFを証拠一覧に入れ、その1件を分割か墨消しの画面で開く（一覧の「分割する」「墨消しする」と同じ）。"""
+    stamp = win.pages["stamp"]
+    stamp.add_files([str(path)])
+    e = next(x for x in win.evidence.entries if x.origin == str(__import__("pathlib").Path(path).resolve()))
+    win.open_detour(kind, e.id, None)
+    page = win.pages[kind]
+    if kind == "split":
+        _wait_thumbs(app, page.grid)
+    return e, page
+
+
+def test_split_detour_end_to_end(app, win, tmp_path):
+    from pathlib import Path
     from conftest import make_pdf
     src = tmp_path / "束.pdf"
     make_pdf(src, pages=5, text="頁")
+    other = tmp_path / "契約書.pdf"
+    make_pdf(other, text="契約")
     before = src.read_bytes()
+    stamp = win.pages["stamp"]
+    stamp.add_files([str(other)])
     page = win.pages["split"]
-    assert not page.run_button.isEnabled()
+    assert not page.run_button.isEnabled() and not page.is_open()
+    assert win.nav.item(win._nav_keys.index("split")).isHidden()     # 開いていないときはナビに出さない
 
-    assert page.source.set_path(str(src))
-    _wait_thumbs(app, page.grid)
+    e, page = _open_detour(app, win, "split", src)
+    assert win.current_key() == "split" and page.title_label.text() == "PDF分割：束.pdf"
+    assert not win.nav.item(win._nav_keys.index("split")).isHidden()
     assert page.grid.page_count() == 5
     from PyQt6.QtCore import Qt
     assert all(page.grid.item(i).data(Qt.ItemDataRole.DecorationRole) is not None for i in range(5))
@@ -333,41 +352,50 @@ def test_split_page_end_to_end(app, win, tmp_path):
     assert page.grid.marks == {2}
     assert page.grid.file_number(1) == 1 and page.grid.file_number(3) == 2
     assert "2個のファイル" in page.summary.text()
+    assert win.evidence.get(e.id).draft.starts == (2,)   # 区切りかけは一覧の件に残る
     assert page.run_button.isEnabled()
 
     page.run_button.click()
     _wait_idle(app, win.runner)
     assert page.error.isHidden(), page.error.text()
-    out = page.last_output()
-    files = sorted(p.name for p in __import__("pathlib").Path(out).iterdir())
-    assert files == ["束_001.pdf", "束_002.pdf"]
+    # 一覧に戻り、束は元の位置（2件目）で2件に置き換わる
+    assert win.current_key() == "stamp" and not page.is_open()
+    assert win.nav.item(win._nav_keys.index("split")).isHidden()
+    assert [x.name() for x in win.evidence.entries] == ["契約書.pdf", "束_001.pdf", "束_002.pdf"]
+    assert [lb for lb, _n in _labels(stamp)] == ["甲001", "甲002", "甲003"]
+    assert "2個のファイルに分けて" in stamp.result_label.text()
+    out = Path(win.evidence.entries[1].current).parent
+    assert out == tmp_path / "契約書_書証準備" / "1_分割"   # 作業フォルダは最初に入れたPDFの名前
     assert src.read_bytes() == before                # 元のPDFは変わらない
 
-    page.next_button.click()
-    assert win.current_key() == "stamp"
-    assert win.pages["stamp"].folder.path() == os.path.normpath(out)
 
-
-def test_split_page_rejects_unreadable_pdf(app, win, tmp_path):
+def test_unreadable_pdf_is_not_added(app, win, tmp_path):
     bad = tmp_path / "壊れ.pdf"
     bad.write_bytes(b"not a pdf")
-    page = win.pages["split"]
-    page.source.set_path(str(bad))
-    assert not page.error.isHidden() and "読み込めません" in page.error.text()
-    assert page.grid.page_count() == 0 and not page.run_button.isEnabled()
+    stamp = win.pages["stamp"]
+    stamp.add_files([str(bad)])
+    assert stamp.list.count() == 0
+    assert not stamp.error.isHidden() and "壊れ.pdf" in stamp.error.text()
 
 
-def test_split_page_reload_resets_marks(app, win, tmp_path):
+def test_split_draft_survives_leaving_and_cancel_discards(app, win, tmp_path, _no_modal_dialogs):
     from conftest import make_pdf
-    a, b = tmp_path / "a.pdf", tmp_path / "b.pdf"
-    make_pdf(a, pages=4)
-    make_pdf(b, pages=2)
-    page = win.pages["split"]
-    page.source.set_path(str(a))
+    from ltl_prep.gui.pages.stamp import ROLE_WARN
+    src = tmp_path / "a.pdf"
+    make_pdf(src, pages=4)
+    e, page = _open_detour(app, win, "split", src)
     page.grid.toggle(3)
-    page.source.set_path(str(b))                     # 描画の途中で選び直しても止まる
+    win.show_page("stamp")                           # ナビでほかへ移っても区切りかけは残る
+    stamp = win.pages["stamp"]
+    assert "分割の途中" in stamp.list.item(0).data(ROLE_WARN)
+    assert stamp.has_unsaved() and "書き出していない作業" in stamp.banner.label.text()
+    win.open_detour("split", e.id, None)
     _wait_thumbs(app, page.grid)
-    assert page.grid.page_count() == 2 and page.grid.marks == set()
+    assert page.grid.marks == {3}                    # 開き直すと続きから
+    page.back_button.click()                         # やめる：確かめてから捨てる
+    assert _no_modal_dialogs and "捨てて" in _no_modal_dialogs[-1]
+    assert win.current_key() == "stamp" and not win.evidence.has_unsaved()
+    assert win.evidence.get(e.id).state == "元のまま"
 
 
 def test_split_page_keyboard_toggle(app, win, tmp_path):
@@ -376,18 +404,43 @@ def test_split_page_keyboard_toggle(app, win, tmp_path):
     from PyQt6.QtTest import QTest
     src = tmp_path / "k.pdf"
     make_pdf(src, pages=3)
-    page = win.pages["split"]
-    page.source.set_path(str(src))
-    _wait_thumbs(app, page.grid)
+    _e, page = _open_detour(app, win, "split", src)
     page.grid.setCurrentRow(1)
     QTest.keyClick(page.grid, Qt.Key.Key_Space)
     assert page.grid.marks == {1}
 
 
-def test_startup_shows_split(win):
-    """墨消しは任意の段階なので、起動時は分割の画面を出す。"""
-    assert win.current_key() == "split"
-    assert win._nav_keys[0] == "redact"
+def test_split_redo_keeps_unchanged_pieces_and_warns(app, win, tmp_path, _no_modal_dialogs):
+    from conftest import make_pdf
+    src = tmp_path / "束.pdf"
+    make_pdf(src, pages=4, text="頁")
+    e, page = _open_detour(app, win, "split", src)
+    page.grid.set_marks([2])
+    page.run_button.click()
+    _wait_idle(app, win.runner)
+    first, second = win.evidence.entries
+    # 分け方をやり直す（一覧で子を選び「元の束の分け方をやり直す」と同じ）
+    win.open_detour("split", second.id, second.split_from.group)
+    _wait_thumbs(app, page.grid)
+    assert page.grid.marks == {2} and page.title_label.text().startswith("分割のやり直し")
+    page.grid.toggle(3)                              # 3〜4 を 3 / 4 に
+    page.run_button.click()
+    _wait_idle(app, win.runner)
+    assert page.error.isHidden(), page.error.text()
+    ids = [x.id for x in win.evidence.entries]
+    assert len(ids) == 3 and ids[0] == first.id      # 変わらない 1〜2ページの件は id が同じ（説明書の入力が付いてくる）
+    old = tmp_path / "束_書証準備" / "旧版" / "1_分割"
+    assert old.is_dir()                              # 置き換わった出力は旧版へ
+
+
+def test_startup_shows_stamp_and_nav_has_no_numbers(win):
+    """起点は証拠番号付与。ナビに番号を振らず、分割・墨消しは開いている間だけ出す。"""
+    assert win.current_key() == "stamp"
+    visible = [win.nav.item(i).text().strip() for i in range(win.nav.count())
+               if not win.nav.item(i).isHidden() and win.nav.item(i).text()]
+    assert visible == ["証拠番号付与", "証拠説明書", "ファイル名変換", "設定", "このソフトについて"]
+    for page in win.pages.values():
+        assert not page.title_label.text()[:1].isdigit()
 
 
 # --- 墨消しの画面 ---------------------------------------------------------------
@@ -415,11 +468,9 @@ def test_redact_canvas_drag_draws_box_in_page_points(app, win, tmp_path):
     from PyQt6.QtTest import QTest
     src = tmp_path / "s.pdf"
     _secret_pdf(src)
-    page = win.pages["redact"]
-    win.show_page("redact")
     win.resize(1100, 800)
     win.show()
-    assert page.source.set_path(str(src))
+    _e, page = _open_detour(app, win, "redact", src)
     app.processEvents()
     c = page.canvas
     t = c.target_rect()
@@ -451,11 +502,9 @@ def test_redact_view_is_large_and_zooms(app, win, tmp_path):
     from ltl_prep.gui.pages import redact as rp
     src = tmp_path / "z.pdf"
     _secret_pdf(src)
-    page = win.pages["redact"]
-    win.show_page("redact")
     win.resize(1100, 800)
     win.show()
-    assert page.source.set_path(str(src))
+    _e, page = _open_detour(app, win, "redact", src)
     app.processEvents()
     v, c = page.view, page.canvas
     assert v.mode == rp.FIT_WIDTH
@@ -498,21 +547,20 @@ def test_redact_view_is_large_and_zooms(app, win, tmp_path):
     page.stop_loading()
 
 
-def test_redact_page_end_to_end(app, win, tmp_path):
+def test_redact_detour_end_to_end(app, win, tmp_path):
     import pymupdf
+    from pathlib import Path
     from PyQt6.QtCore import QRectF
     src = tmp_path / "束.pdf"
     _secret_pdf(src)
     before = src.read_bytes()
-    page = win.pages["redact"]
-    assert not page.run_button.isEnabled()
-    assert page.source.set_path(str(src))
+    e, page = _open_detour(app, win, "redact", src)
     assert page.page_count() == 3 and not page.run_button.isEnabled()   # 範囲がないうちは押せない
 
     page.go_to(1)
     page.add_box(QRectF(60, 70, 200, 50))            # 2ページ目の SECRET2 を覆う
     assert page.thumbs.item(1).text().endswith("■1")
-    assert page.has_unsaved() and page.run_button.isEnabled()
+    assert win.evidence.has_unsaved() and page.run_button.isEnabled()
     page.add_box(QRectF(300, 300, 50, 50))
     page.undo()
     assert len(page.core_boxes()) == 1
@@ -520,44 +568,61 @@ def test_redact_page_end_to_end(app, win, tmp_path):
     page.run_button.click()
     _wait_idle(app, win.runner)
     assert page.error.isHidden(), page.error.text()
-    assert not page.has_unsaved()
-    out_dir = page.last_output()
-    from pathlib import Path
-    files = [p.name for p in Path(out_dir).iterdir()]
-    assert files == ["束_墨消し.pdf"]
+    assert win.current_key() == "stamp" and not page.is_open()
+    got = win.evidence.get(e.id)
+    assert got.state == "墨消し済み" and not win.evidence.has_unsaved()
+    out = Path(got.current)
+    assert out == tmp_path / "束_書証準備" / "0_墨消し" / "束_墨消し.pdf"
     assert src.read_bytes() == before
-    with pymupdf.open(str(Path(out_dir) / files[0])) as doc:
+    with pymupdf.open(str(out)) as doc:
         assert "SECRET1" in doc[0].get_text() and doc[1].get_text().strip() == ""
 
-    page.next_button.click()                         # 分割の画面へ、書き出したPDFを渡す
-    assert win.current_key() == "split"
-    assert win.pages["split"].source.path() == os.path.normpath(str(Path(out_dir) / files[0]))
+    # やり直し：墨消し前のPDFと前回の範囲を開き直し、範囲を足して書き直す
+    win.open_detour("redact", e.id, None)
+    assert page.source_path == str(src.resolve()) and len(page.core_boxes()) == 1
+    assert not win.evidence.has_unsaved()            # 開き直しただけでは描きかけにならない
+    page.go_to(2)
+    page.add_box(QRectF(60, 70, 200, 50))
+    page.run_button.click()
+    _wait_idle(app, win.runner)
+    got = win.evidence.get(e.id)
+    assert Path(got.current).name == "束_墨消し_2.pdf" and len(got.redact_boxes) == 2
+    assert not out.exists() and (tmp_path / "束_書証準備" / "旧版" / "0_墨消し" / "束_墨消し.pdf").exists()
     page.stop_loading()
-    win.pages["split"].grid.stop_loading()
+
+
+def test_redact_inputs_locked_while_writing(app, win, tmp_path):
+    """書き出し中は描けない。始めた後に範囲が変わっていたら、一覧に入れない（レビュー H1）。"""
+    from PyQt6.QtCore import QRectF
+    from ltl_prep.core import redact
+    src = tmp_path / "w.pdf"
+    _secret_pdf(src)
+    e, page = _open_detour(app, win, "redact", src)
+    page.add_box(QRectF(60, 70, 200, 50))
+    page.set_busy(True)
+    assert not page.canvas.isEnabled() and not page.thumbs.isEnabled() and not page.undo_button.isEnabled()
+    page.add_box(QRectF(10, 10, 50, 50))             # 処理中の追加は受け付けない
+    page.undo()
+    assert len(page.core_boxes()) == 1
+    page.set_busy(False)
+    assert page.canvas.isEnabled() and page.undo_button.isEnabled()
+    # 書き出しの結果が届いたときに範囲が違えば、確定しない
+    page._run_boxes = []
+    fake = redact.RedactResult(output_dir=str(tmp_path), output_file=str(src), pages=[0], box_count=1)
+    page._done(fake)
+    assert not page.error.isHidden() and "一覧には入れていません" in page.error.text()
+    assert win.evidence.get(e.id).state == "元のまま" and page.is_open()
+    page.stop_loading()
 
 
 def test_redact_unsaved_asks_before_close(app, win, tmp_path, _no_modal_dialogs):
     from PyQt6.QtCore import QRectF
     src = tmp_path / "u.pdf"
     _secret_pdf(src)
-    page = win.pages["redact"]
-    page.source.set_path(str(src))
+    _e, page = _open_detour(app, win, "redact", src)
     page.add_box(QRectF(10, 10, 50, 50))
     win.close()
-    assert any("墨消し" in q for q in _no_modal_dialogs)
-
-
-def test_redact_drop_other_pdf_asks(app, win, tmp_path, _no_modal_dialogs):
-    from PyQt6.QtCore import QRectF
-    a, b = tmp_path / "a.pdf", tmp_path / "b.pdf"
-    _secret_pdf(a)
-    _secret_pdf(b)
-    page = win.pages["redact"]
-    page.source.set_path(str(a))
-    page.add_box(QRectF(10, 10, 50, 50))
-    assert page.set_source_guarded(str(b))
-    assert _no_modal_dialogs and page.core_boxes() == []   # 「はい」で開き直すと範囲は消える
-    page.stop_loading()
+    assert any("墨消し" in q and "書き出していない" in q for q in _no_modal_dialogs)
 
 
 # --- 証拠番号付与の画面 -------------------------------------------------------------
@@ -660,6 +725,7 @@ def test_stamp_page_remove_does_not_delete_files(win, tmp_path):
 
 def test_stamp_page_end_to_end(app, win, tmp_path):
     import pymupdf
+    from pathlib import Path
     d = _stamp_folder(tmp_path, 3)
     before = {p.name: p.read_bytes() for p in d.iterdir()}
     page = win.pages["stamp"]
@@ -671,28 +737,149 @@ def test_stamp_page_end_to_end(app, win, tmp_path):
     page.run_button.click()
     _wait_idle(app, win.runner)
     assert page.error.isHidden(), page.error.text()
-    out = __import__("pathlib").Path(page.last_output())
-    assert out.name == "束_分割_番号付"
+    out = Path(page.last_output())
+    assert out == tmp_path / "束_分割_書証準備" / "2_番号付"
     assert sorted(p.name for p in out.iterdir()) == ["甲001-1.pdf", "甲001-2.pdf", "甲002.pdf"]
     with pymupdf.open(str(out / "甲002.pdf")) as doc:
         assert doc[0].rotation == 90
         assert "甲002" in doc[0].get_text()
     assert {p.name: p.read_bytes() for p in d.iterdir()} == before
 
+    # 番号を付けたら一覧に鍵をかけ、ボタンは「番号付与を解除」になる
+    assert win.evidence.locked and page.run_button.text() == "番号付与を解除"
+    assert not page.up_button.isEnabled() and not page.split_button.isEnabled()
+    assert not page.add_button.isEnabled() and not page.settings_box.isEnabled()
+    assert "番号を付けました（甲001-1〜甲002）" in page.banner.label.text()
+
     page.next_button.click()
     assert win.current_key() == "schedule"
-    assert win.pages["schedule"].folder.path() == str(out)
+    sched = win.pages["schedule"]
+    assert sched.folder.path() == str(out) and sched.table.rowCount() == 3
 
 
-def test_stamp_page_reports_failed_file(app, win, tmp_path):
+def test_stamp_page_failure_does_not_lock(app, win, tmp_path, monkeypatch):
+    from ltl_prep.core import stamp as core_stamp
     d = _stamp_folder(tmp_path, 2)
-    (d / "束_003.pdf").write_bytes(b"broken")
+    page = win.pages["stamp"]
+    page.accept_input(str(d))
+    orig = core_stamp.stamp_one
+
+    def flaky(src, *a, **k):
+        if src.endswith("束_002.pdf"):
+            raise RuntimeError("書けません")
+        return orig(src, *a, **k)
+    monkeypatch.setattr(core_stamp, "stamp_one", flaky)
+    page.run_button.click()
+    _wait_idle(app, win.runner)
+    assert "そろっていません" in page.result_label.text()
+    assert not page.error.isHidden() and "束_002.pdf" in page.error.text()
+    assert page.next_button.isHidden() and not win.evidence.locked   # 欠けた一式で先へ進ませない
+
+
+def test_stamp_refuses_same_pdf_twice(win, tmp_path):
+    d = _stamp_folder(tmp_path, 3)
+    page = win.pages["stamp"]
+    page.accept_input(str(d))
+    page.add_files([str(d / "束_002.pdf")])          # レビュー M1
+    assert page.list.count() == 3
+    assert "すでに一覧にあります" in page.error.text()
+
+
+def test_stamp_asks_about_drafts_and_large_bundles(app, win, tmp_path, monkeypatch, _no_modal_dialogs):
+    from conftest import make_pdf
+    from PyQt6.QtWidgets import QMessageBox
+    from ltl_prep.core import evidence_set as es
+    from ltl_prep.core.redact import Box
+    d = tmp_path / "証拠"
+    d.mkdir()
+    make_pdf(d / "束.pdf", pages=es.MANY_PAGES)
+    make_pdf(d / "契約書.pdf")
+    page = win.pages["stamp"]
+    page.accept_input(str(d))
+    bundle = next(e for e in win.evidence.entries if e.name() == "束.pdf")
+    win.evidence.set_draft(bundle.id, es.Draft(es.DRAFT_REDACT, boxes=(Box(0, 10, 10, 50, 50),)))
+    # 描きかけがあれば止める（レビュー N5）。「戻って書き出す」なら何もしない
+    shown = []
+    monkeypatch.setattr(QMessageBox, "exec", lambda self: shown.append(self.text()) or 0)
+    page.run_button.click()
+    assert shown and "墨消しの途中" in shown[0] and not win.runner.busy
+    assert win.evidence.has_unsaved()
+    # 捨てて進むと、次は20ページ以上の束を確かめる（N6）
+    monkeypatch.setattr(QMessageBox, "clickedButton",
+                        lambda self: next(b for b in self.buttons() if "捨てて" in b.text()))
+    page.run_button.click()
+    assert not win.evidence.has_unsaved()
+    assert any("分割しないまま" in q for q in _no_modal_dialogs)
+    _wait_idle(app, win.runner)
+    assert win.evidence.locked
+
+
+def test_stamp_stops_when_file_changed_outside(win, tmp_path):
+    import os
+    d = _stamp_folder(tmp_path, 2)
+    page = win.pages["stamp"]
+    page.accept_input(str(d))
+    os.remove(d / "束_002.pdf")                      # 一覧に入れた後で外で消した（N1）
+    page.run_button.click()
+    assert not page.error.isHidden() and "外で変わりました" in page.error.text()
+    assert not win.runner.busy
+
+
+def test_stamp_warns_when_file_names_have_other_numbers(win, tmp_path):
+    from conftest import make_pdf
+    from ltl_prep.gui.pages.stamp import ROLE_WARN
+    d = tmp_path / "追加"
+    d.mkdir()
+    make_pdf(d / "甲015.pdf", text="a")
+    make_pdf(d / "甲016.pdf", text="b")
+    page = win.pages["stamp"]
+    page.accept_input(str(d))
+    assert page.list.item(0).data(ROLE_WARN) == "ファイル名は甲015"   # レビュー M7
+    assert "開始番号" in page.summary_error.text() and page.start_fix_button.isVisibleTo(page)
+    page.start_fix_button.click()
+    assert page.start_number.value() == 15 and not page.list.item(0).data(ROLE_WARN)
+    assert page.summary_error.isHidden()
+
+
+def test_unlock_blocks_schedule_and_rename_then_restamp_keeps_inputs(app, win, tmp_path):
+    """解除中は説明書・提出用を書き出さない（N3）。付け直すと、説明書の入力は id で付いてくる（M6）。"""
+    d = _stamp_folder(tmp_path, 3)
     page = win.pages["stamp"]
     page.accept_input(str(d))
     page.run_button.click()
     _wait_idle(app, win.runner)
-    assert "2件に番号を付けました" in page.result_label.text()
-    assert not page.error.isHidden() and "束_003.pdf" in page.error.text()
+    page.next_button.click()
+    sched = win.pages["schedule"]
+    sched.set_cell(2, "title", "領収書")             # 甲003（束_003）
+    assert sched.run_button.isEnabled()
+
+    win.show_page("stamp")
+    page.run_button.click()                          # 番号付与を解除
+    assert not win.evidence.locked and page.run_button.text() == "番号を付ける"
+    assert page.up_button.isEnabled()
+    win.show_page("schedule")
+    assert sched.is_stale() and not sched.run_button.isEnabled() and sched.stale_note.isVisibleTo(sched)
+    rename = win.pages["rename"]
+    rename.accept_input(sched.folder.path())
+    assert not rename.run_button.isEnabled() or rename.is_stale()
+
+    # 束_003 を先頭へ移して付け直す → 甲001 になる
+    win.show_page("stamp")
+    _select(page, 2)
+    page._move(-1)
+    page._move(-1)
+    page.run_button.click()
+    _wait_idle(app, win.runner)
+    assert win.evidence.locked
+    assert "甲003→甲001" in page.banner.label.text()
+    win.show_page("schedule")                        # 開き直すと新しい番号に付け替える
+    assert not sched.is_stale()
+    assert sched.cell(0, "evidence_number") == "甲001" and sched.cell(0, "title") == "領収書"
+    assert "番号が変わりました" in sched.table.item(0, 0).toolTip()
+    assert sched.has_unsaved() and sched.run_button.isEnabled()
+    # 前の番号付きの一式は旧版へ
+    work = tmp_path / "束_分割_書証準備"
+    assert sorted(p.name for p in work.iterdir()) == ["2_番号付", "旧版"]
 
 
 def test_stamp_preview_renders(app, tmp_path):
@@ -1132,7 +1319,7 @@ def test_rename_page_end_to_end(app, win, tmp_path):
 # --- 4つの画面を通しで ---------------------------------------------------------------
 
 def test_full_workflow_split_to_submission(app, win, tmp_path, monkeypatch):
-    """分割 → 番号付与 → 証拠説明書（AIは偽物）→ ファイル名変換 を「次へ」でつないで通す。"""
+    """束を一覧に入れ → 分割（寄り道）→ 番号付与 → 証拠説明書（AIは偽物）→ ファイル名変換 を通す。"""
     import json
     from pathlib import Path
     from conftest import make_pdf
@@ -1142,14 +1329,11 @@ def test_full_workflow_split_to_submission(app, win, tmp_path, monkeypatch):
     make_pdf(src, pages=5, text="頁")
     before = src.read_bytes()
 
-    split_page = win.pages["split"]
-    split_page.source.set_path(str(src))
-    _wait_thumbs(app, split_page.grid)
+    _e, split_page = _open_detour(app, win, "split", src)
     for m in (1, 2, 4):            # 1 / 2 / 3-4 / 5 ページの4ファイル
         split_page.grid.toggle(m)
     split_page.run_button.click()
     _wait_idle(app, win.runner)
-    split_page.next_button.click()
 
     stamp_page = win.pages["stamp"]
     assert win.current_key() == "stamp" and stamp_page.list.count() == 4
@@ -1192,6 +1376,8 @@ def test_full_workflow_split_to_submission(app, win, tmp_path, monkeypatch):
     out = Path(ren.last_output())
     assert sorted(p.name for p in out.iterdir()) == \
         ["甲001 契約書.pdf", "甲002-1~2 写真.pdf", "甲003 通知書.pdf"]
+    work = tmp_path / "スキャン束_書証準備"
+    assert sorted(p.name for p in work.iterdir()) == ["1_分割", "2_番号付", "3_証拠説明書", "4_提出用"]
     assert src.read_bytes() == before
 
 
@@ -1471,3 +1657,128 @@ def test_schedule_choosing_form_drops_paper_scan_remark(app, win, tmp_path):
     page.set_cell(1, "form", "写し")
     page._fill_remark(1, sl.Draft("領収書", remark="紙を電子化", scanned=True))
     assert page.cell(1, "remark") == ""
+
+
+# --- UI/UX レビュー（2026-12-09）の直し --------------------------------------------
+
+def test_schedule_split_copies_content_entered_after_merge(app, win, tmp_path):
+    """まとめた後に入れた中身は、分けた各行に写して黄色にする（M5）。直していない欄は元に戻す。"""
+    d = _numbered_folder(tmp_path, names=("甲002-1.pdf", "甲002-2.pdf"))
+    page = win.pages["schedule"]
+    page.accept_input(str(d))
+    page.set_cell(0, "title", "写真")
+    page.set_cell(1, "title", "写真")
+    page.set_cell(0, "date", "R6.3.1")
+    page.set_cell(1, "date", "R6.5.1")
+    assert page.merge_rows([0, 1])
+    page.set_cell(0, "purpose", "現場の状況")
+    assert page.split_rows([0])
+    assert [page.cell(r, "purpose") for r in range(2)] == ["現場の状況", "現場の状況"]
+    assert [page.cell(r, "date") for r in range(2)] == ["R6.3.1", "R6.5.1"]   # 範囲の日付は各行の日付に
+    assert "purpose" in page.guessed_keys(0) and "date" not in page.guessed_keys(0)
+
+
+def test_schedule_ai_fills_only_empty_cells(app, win, tmp_path, monkeypatch):
+    """AIの結果で入力した欄を上書きしない。埋めた欄は黄色にする（H5）。"""
+    import json
+    from ltl_prep.ai import batch
+    page = win.pages["schedule"]
+    page.accept_input(str(_numbered_folder(tmp_path, ("甲001.pdf",))))
+    page.set_cell(0, "title", "売買契約書")
+    page.set_cell(0, "author", "甲野太郎")
+
+    def fake_send(*a, **k):
+        body = {"title": "契約書", "author": "", "date": "2023年4月1日", "purpose": "契約の成立"}
+        return {"content": [{"type": "text", "text": json.dumps(body, ensure_ascii=False)}]}
+    orig = batch.read_fields
+    monkeypatch.setattr(batch, "read_fields", lambda *a, **k: orig(*a, send=fake_send, **k))
+    page.table.selectRow(0)
+    assert page.ai_target_rows() == [0]
+    page.start_ai([0], "anthropic", "m", "k")
+    _wait_idle(app, win.runner)
+    assert page.cell(0, "title") == "売買契約書" and page.cell(0, "author") == "甲野太郎"
+    assert page.cell(0, "date") == "R5.4.1" and page.cell(0, "purpose") == "契約の成立"
+    assert page.guessed_keys(0) == {"date", "purpose"}
+    assert page.count_unchecked()[0] >= 2
+
+
+def test_schedule_same_folder_keeps_input(app, win, tmp_path):
+    """同じフォルダをもう一度受け取っても、入力を消さない。増えたPDFの行だけ足す（H4・M4）。"""
+    from conftest import make_pdf
+    d = _numbered_folder(tmp_path, ("甲001.pdf", "甲002.pdf"))
+    page = win.pages["schedule"]
+    page.accept_input(str(d))
+    page.set_cell(0, "title", "請求書")
+    make_pdf(d / "甲003.pdf")
+    page.accept_input(str(d))
+    assert page.cell(0, "title") == "請求書" and page.table.rowCount() == 3
+    page.folder.set_path(str(d), force=True)          # 「参照」で同じフォルダを選び直したとき
+    assert page.cell(0, "title") == "請求書"
+
+
+def test_schedule_picking_old_stamp_folder_is_blocked(app, win, tmp_path):
+    """解除した後の番号付きフォルダを手で選んでも、古い番号では書き出さない（N3）。"""
+    d = _stamp_folder(tmp_path, 2)
+    stamp = win.pages["stamp"]
+    stamp.accept_input(str(d))
+    stamp.run_button.click()
+    _wait_idle(app, win.runner)
+    out = stamp.last_output()
+    stamp.run_button.click()                          # 解除
+    sched = win.pages["schedule"]
+    sched.folder.set_path(out)
+    assert sched.table.rowCount() == 2 and sched.is_stale() and not sched.run_button.isEnabled()
+    rename = win.pages["rename"]
+    rename.folder.set_path(out)
+    rename.text.setPlainText("甲1\t請求書\n甲2\t領収書")
+    rename._timer.stop()
+    rename.refresh_preview()
+    assert rename.is_stale() and not rename.run_button.isEnabled()
+
+
+def test_removing_open_entry_closes_detour(app, win, tmp_path):
+    from conftest import make_pdf
+    src = tmp_path / "a.pdf"
+    make_pdf(src, pages=2)
+    e, page = _open_detour(app, win, "split", src)
+    win.evidence.remove([e.id])
+    assert not page.is_open() and win.nav.item(win._nav_keys.index("split")).isHidden()
+
+
+def test_rename_reports_skipped_numbers(app, win, tmp_path, _no_modal_dialogs):
+    """要確認の行は、書き出す前に確かめ、結果にも書き出していない号証を出す（M3）。"""
+    d = _rename_folder(tmp_path)
+    page = win.pages["rename"]
+    page.folder.set_path(str(d))
+    page.text.setPlainText("甲2\t領収書\n甲9\t写真")
+    page._timer.stop()
+    page.refresh_preview()
+    page.run_button.click()
+    _wait_idle(app, win.runner)
+    assert any("書き出しません" in q and "甲009" in q for q in _no_modal_dialogs)
+    assert not page.error.isHidden() and "書き出していない号証：甲009" in page.error.text()
+
+
+def test_rename_rereads_schedule_file_picked_again(app, win, tmp_path):
+    """直した証拠説明書を「参照」で選び直すと読み直す（M4）。"""
+    d = _rename_folder(tmp_path)
+    csv = tmp_path / "説明書.csv"
+    csv.write_text("号証,標目\n甲2,契約書（誤記）\n", encoding="utf-8")
+    page = win.pages["rename"]
+    page.folder.set_path(str(d))
+    page.schedule_file.set_path(str(csv))
+    assert "契約書（誤記）" in page.text.toPlainText()
+    csv.write_text("号証,標目\n甲2,売買契約書\n", encoding="utf-8")
+    page.schedule_file.set_path(str(csv), force=True)
+    assert "売買契約書" in page.text.toPlainText()
+
+
+def test_busy_locks_page_inputs_but_keeps_cancel(app, win, tmp_path):
+    """処理中は本文の入力部品を止める。証拠説明書の中止ボタンは押せる（H1）。"""
+    page = win.pages["schedule"]
+    page.accept_input(str(_numbered_folder(tmp_path)))
+    page.set_busy(True)
+    assert not page.folder.button.isEnabled() and not page.read_button.isEnabled()
+    assert page.cancel_button.isEnabled()
+    page.set_busy(False)
+    assert page.folder.button.isEnabled()

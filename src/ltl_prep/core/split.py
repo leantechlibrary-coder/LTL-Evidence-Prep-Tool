@@ -53,8 +53,11 @@ def output_name(stem: str, index: int) -> str:
     return f"{stem}_{index:03d}.pdf"
 
 
-def split_pdf(src: str, split_starts) -> SplitResult:
+def split_pdf(src: str, split_starts, work_dir: str | None = None) -> SplitResult:
     """src を区切り位置で分割し、新しいフォルダへ書き出す。
+
+    work_dir（証拠一覧の作業フォルダ）を渡すと、その中の 1_分割 に書く。同じ名前がすでにあれば
+    全件の名前がそろって空いている版（「束_2_001.pdf」…）を使う（上書きしない）。
 
     パスワード付きPDF・ページのないPDFは ValueError。途中で失敗した場合は例外を投げる
     （それまでに書いたファイルは出力フォルダに残るが、元PDFには触れていない）。
@@ -69,11 +72,19 @@ def split_pdf(src: str, split_starts) -> SplitResult:
             raise ValueError("パスワードで保護されたPDFのため処理できません。")
         ranges = compute_ranges(doc.page_count, split_starts)
 
-        if src_p.parent.name.startswith(safepath.STEP_REDACT) and safepath.is_step_folder(src_p.parent):
-            work_dir = src_p.parent.parent    # 墨消しの出力から来たときは、同じ作業フォルダに入れる
+        if work_dir:
+            out_dir = safepath.step_dir(work_dir, safepath.STEP_SPLIT)
+            for v in range(1, 1000):
+                vstem = safepath.version_stem(stem, v)
+                if not any((out_dir / output_name(vstem, i)).exists() for i in range(1, len(ranges) + 1)):
+                    stem = vstem
+                    break
         else:
-            work_dir = safepath.make_unique_dir(src_p.parent, stem + safepath.WORKSPACE_SUFFIX)
-        out_dir = safepath.make_unique_dir(work_dir, safepath.STEP_SPLIT)
+            if src_p.parent.name.startswith(safepath.STEP_REDACT) and safepath.is_step_folder(src_p.parent):
+                ws = src_p.parent.parent    # 墨消しの出力から来たときは、同じ作業フォルダに入れる
+            else:
+                ws = safepath.make_unique_dir(src_p.parent, stem + safepath.WORKSPACE_SUFFIX)
+            out_dir = safepath.make_unique_dir(ws, safepath.STEP_SPLIT)
         files: list[str] = []
         for i, (start, end) in enumerate(ranges, 1):
             name = output_name(stem, i)

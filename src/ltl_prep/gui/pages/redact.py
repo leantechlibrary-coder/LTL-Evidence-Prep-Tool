@@ -1,4 +1,9 @@
-"""0. 墨消しの画面（PDF分割の前。任意）。
+"""墨消しの画面（証拠一覧からの寄り道。必要なときだけ）。
+
+証拠番号付与の一覧で1件を選んで「墨消しする」を押すと、ここに開く。墨消し済みの件なら、
+墨消し前のPDFと前回の範囲を開き直す（墨消し済みのPDFの上に重ねない）。
+書き出しが通ったら、結果を一覧の元の1件に入れて一覧へ戻る。描きかけの範囲は一覧のその件に
+残るので、ほかの画面へ移っても失わない（番号を付ける前に必ず知らせる）。
 
 左に縮小表示の一覧、右に選んだページを大きく出し、ドラッグで黒い範囲を描く。
 ページは既定で「幅に合わせる」で大きく出し、拡大・縮小できる（ボタン、Ctrl＋ホイール、Ctrl＋＋／－）。
@@ -9,6 +14,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from PyQt6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QIcon, QImage, QKeySequence, QPainter, QPen, QPixmap, QShortcut
 from PyQt6.QtWidgets import (
@@ -16,10 +23,11 @@ from PyQt6.QtWidgets import (
     QListWidgetItem, QMessageBox, QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
 )
 
+from ...core import evidence_set as es
 from ...core import redact, split
 from .. import theme
 from ..thumbs import ThumbnailLoader
-from ..widgets import NoteBox, PathPicker, local_paths
+from ..widgets import NoteBox
 from ..worker import Job
 from .base import Page
 
@@ -154,7 +162,8 @@ class RedactCanvas(QWidget):
         t = self.target_rect()
         if t.isEmpty():
             p.setPen(QColor(theme.SUBTEXT))
-            p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "PDFを選ぶと、ここにページが出ます。")
+            p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter,
+                       "証拠番号付与の一覧で証拠を選び、「墨消しする」を押すと、ここにページが出ます。")
             return
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         if self.image is not None and not self.image.isNull():
@@ -275,29 +284,29 @@ class RedactView(QScrollArea):
 
 
 class RedactPage(Page):
-    TITLE = "0. 墨消し（必要なときだけ）"
-    LEAD = ("PDF分割の前に、見せたくない部分を黒く塗りつぶします。塗った部分の文字や画像は消え、"
-            "そのページは画像になります。元のPDFは変更せず、新しいフォルダに書き出します。")
-    RUN_LABEL = "墨消しして書き出す"
-    NEXT_LABEL = "PDF分割へ進む"
+    TITLE = "墨消し"
+    LEAD = ("見せたくない部分を黒く塗りつぶします。塗った部分の文字や画像は消え、そのページは画像になります。"
+            "元のPDFは変更しません。")
+    RUN_LABEL = "墨消しして一覧に戻る"
+    BACK_LABEL = "やめる"
     BODY_EXPANDS = True
 
+    detour_finished = pyqtSignal(str)   # 一覧へ戻る（結果の文。やめたときは ""）
+
     def build_body(self) -> None:
-        self.setAcceptDrops(True)
+        self.evidence: es.EvidenceSet | None = self.context.get("evidence")
+        self.entry_id: int | None = None
+        self.source_path = ""
         self.boxes: dict[int, list[QRectF]] = {}
+        self._committed: tuple[redact.Box, ...] = ()
         self._undo: list[tuple] = []
-        self._written = True
         self._sizes: list[tuple[float, float]] = []
         self._current = -1
         self._loader: ThumbnailLoader | None = None
-
-        self.source = PathPicker("file", exts=(".pdf",))
-        self.source.changed.connect(self._on_source_changed)
-        self.body.addWidget(self.source)
+        self._run_boxes: list[redact.Box] = []
 
         self.body.addWidget(NoteBox(
-            "隠したい範囲をドラッグで囲みます。範囲をクリックして選ぶと「選んだ範囲を消す」で消せます。\n"
-            "墨消しが要らないときは、この段階を飛ばして「1 PDF分割」へ進んでください。"))
+            "隠したい範囲をドラッグで囲みます。範囲をクリックして選ぶと「選んだ範囲を消す」で消せます。"))
 
         row = QHBoxLayout()
         self.summary = QLabel()
@@ -412,7 +421,7 @@ class RedactPage(Page):
 
     def _load_image(self, page: int, width: int) -> bool:
         try:
-            w, h, stride, data = redact.render_page(self.source.path(), page, width)
+            w, h, stride, data = redact.render_page(self.source_path, page, width)
             self.canvas.image = QImage(data, w, h, stride, QImage.Format.Format_RGB888).copy()
         except Exception:  # noqa: BLE001 — 途中で読めなくなったPDF
             self.canvas.image = None
@@ -421,17 +430,24 @@ class RedactPage(Page):
         self.canvas.update()
         return True
 
-    # --- 入力 ---
-    def _on_source_changed(self, path: str) -> None:
+    # --- 一覧の1件を開く・閉じる ---
+    def is_open(self) -> bool:
+        return self.entry_id is not None
+
+    def open_entry(self, entry_id: int, path: str, boxes=(), committed=()) -> bool:
+        """一覧の1件を開く。path は墨消し前のPDF、boxes は描きかけか前回の範囲。"""
         self.clear_messages()
-        self._unload()
-        if not path:
-            return
         try:
-            self._sizes = split.inspect_pdf(path)
+            sizes = split.inspect_pdf(path)
         except ValueError as exc:
             self.show_error(str(exc))
-            return
+            return False
+        self._unload()
+        self.entry_id, self.source_path = entry_id, path
+        self._committed = tuple(committed)
+        self._sizes = sizes
+        for b in boxes:
+            self.boxes.setdefault(b.page, []).append(QRectF(QPointF(b.x0, b.y0), QPointF(b.x1, b.y1)))
         for i in range(len(self._sizes)):
             it = QListWidgetItem(str(i + 1))
             it.setData(ROLE_PAGE, i)
@@ -442,14 +458,42 @@ class RedactPage(Page):
         loader.failed.connect(self.show_error)
         self._loader = loader
         loader.start()
+        self._update_title()
+        self._refresh_marks()
         self.thumbs.setCurrentRow(0)
         self.status_message.emit(f"{len(self._sizes)}ページのPDFを開きました。")
+        return True
+
+    def close_entry(self) -> None:
+        self._unload()
+        self.entry_id = None
+        self.source_path = ""
+        self._committed = ()
+        self._update_title()
+
+    def _update_title(self) -> None:
+        self.title_label.setText(f"墨消し：{Path(self.source_path).name}" if self.is_open() else self.TITLE)
+
+    def on_back(self) -> None:
+        """やめる：描きかけを捨てて一覧へ戻る（確かめてから）。"""
+        if self.is_busy():
+            return
+        if self.is_open() and self._draft_differs():
+            ans = QMessageBox.question(self, "墨消し", "描いた範囲を捨てて、一覧に戻りますか？\n（書き出していない範囲は消えます）")
+            if ans != QMessageBox.StandardButton.Yes:
+                return
+        if self.evidence is not None and self.entry_id is not None:
+            self.evidence.set_draft(self.entry_id, None)
+        self.close_entry()
+        self.detour_finished.emit("")
+
+    def _draft_differs(self) -> bool:
+        return tuple(self.core_boxes()) != tuple(self._committed)
 
     def _unload(self) -> None:
         self.stop_loading()
         self.boxes.clear()
         self._undo.clear()
-        self._written = True
         self._sizes = []
         self._current = -1
         self.thumbs.blockSignals(True)
@@ -475,28 +519,6 @@ class RedactPage(Page):
     def is_loading(self) -> bool:
         return self._loader is not None and self._loader.isRunning()
 
-    def set_source_guarded(self, path: str) -> bool:
-        """描いた範囲を書き出さずに別のPDFへ替えるときは確かめる。"""
-        if path != self.source.path() and self.has_unsaved():
-            ans = QMessageBox.question(self, self.TITLE, "描いた墨消しの範囲は消えます。別のPDFを開きますか？")
-            if ans != QMessageBox.StandardButton.Yes:
-                return False
-        return self.source.set_path(path)
-
-    def dragEnterEvent(self, e):  # noqa: N802
-        paths = local_paths(e.mimeData())
-        if len(paths) == 1 and self.source.accepts(paths[0]):
-            e.acceptProposedAction()
-        else:
-            e.ignore()
-
-    def dropEvent(self, e):  # noqa: N802
-        paths = local_paths(e.mimeData())
-        if len(paths) == 1 and self.set_source_guarded(paths[0]):
-            e.acceptProposedAction()
-        else:
-            e.ignore()
-
     # --- ページの切り替え ---
     def page_count(self) -> int:
         return len(self._sizes)
@@ -517,13 +539,15 @@ class RedactPage(Page):
 
     # --- 範囲の編集 ---
     def add_box(self, r: QRectF) -> None:
-        if self._current < 0:
+        if self._current < 0 or self.is_busy():
             return
         self.boxes.setdefault(self._current, []).append(QRectF(r))
         self._undo.append(("add", self._current, QRectF(r)))
         self._changed()
 
     def remove_selected(self) -> None:
+        if self.is_busy():
+            return
         i = self.canvas.selected
         lst = self.boxes.get(self._current, [])
         if not 0 <= i < len(lst):
@@ -534,7 +558,7 @@ class RedactPage(Page):
         self._changed()
 
     def undo(self) -> None:
-        if not self._undo:
+        if not self._undo or self.is_busy():
             return
         op = self._undo.pop()
         if op[0] == "add":
@@ -551,8 +575,14 @@ class RedactPage(Page):
         self._changed()
 
     def _changed(self) -> None:
-        self._written = False
         self.canvas.set_boxes(self.boxes.get(self._current, []))
+        if self.evidence is not None and self.entry_id is not None:
+            boxes = tuple(self.core_boxes())
+            draft = es.Draft(es.DRAFT_REDACT, boxes=boxes) if self._draft_differs() else None
+            self.evidence.set_draft(self.entry_id, draft)
+        self._refresh_marks()
+
+    def _refresh_marks(self) -> None:
         for i in range(self.thumbs.count()):
             n = len(self.boxes.get(i, []))
             self.thumbs.item(i).setText(f"{i + 1}  ■{n}" if n else str(i + 1))
@@ -568,31 +598,54 @@ class RedactPage(Page):
         self.prev_button.setEnabled(has and self._current > 0)
         self.next_page_button.setEnabled(has and self._current < n - 1)
         self.page_label.setText(f"{self._current + 1} / {n}" if has and self._current >= 0 else "")
-        self.undo_button.setEnabled(bool(self._undo))
-        self.remove_button.setEnabled(self.canvas.selected >= 0)
+        busy = self.is_busy()
+        self.undo_button.setEnabled(bool(self._undo) and not busy)
+        self.remove_button.setEnabled(self.canvas.selected >= 0 and not busy)
         self.summary.setText(describe_boxes(self.boxes) if has else "")
         self._on_zoom_changed()
         self.refresh()
 
     # --- 実行 ---
     def can_run(self) -> bool:
-        return bool(self.source.path()) and self.page_count() > 0 and any(self.boxes.values())
+        if not (self.is_open() and self.page_count() > 0 and any(self.boxes.values())):
+            return False
+        return self.evidence is None or not self.evidence.locked
+
+    def set_busy(self, busy: bool) -> None:
+        super().set_busy(busy)
+        self.canvas.setEnabled(not busy)   # 描けないようにする（H1）
+        if not busy:
+            self._update_buttons()
 
     def run(self) -> None:
-        self.start_job(Job(redact.redact_pdf, self.source.path(), self.core_boxes()), self._done)
+        if self.evidence is None:
+            return
+        try:
+            work = self.evidence.ensure_work_dir()
+        except (OSError, ValueError) as exc:
+            self.show_error(f"作業フォルダを作れませんでした：{exc}")
+            return
+        self._run_boxes = self.core_boxes()
+        self.start_job(Job(redact.redact_pdf, self.source_path, self._run_boxes, str(work)), self._done)
 
     def _done(self, result: redact.RedactResult) -> None:
-        self._written = True
+        if self.core_boxes() != self._run_boxes or self.evidence is None:
+            # 書き出しを始めた後に範囲が変わった（レビュー H1）。足した範囲が入っていない出力を一覧に入れない
+            self.show_error("書き出しの間に範囲が変わったため、一覧には入れていません。"
+                            "範囲を確かめて、もう一度「墨消しして一覧に戻る」を押してください。")
+            return
+        try:
+            self.evidence.commit_redact(self.entry_id, self._run_boxes, result.output_file)
+        except (ValueError, es.LockedError) as exc:
+            self.show_error(str(exc))
+            return
         pages = "・".join(str(p + 1) for p in result.pages)
-        self.show_result(f"{result.box_count}か所を墨消ししました（{pages}ページは画像になりました）。"
-                         f"出力先：{result.output_dir}",
-                         result.output_dir, forward_folder=result.output_file)
-
-    def has_unsaved(self) -> bool:
-        return not self._written and any(self.boxes.values())
-
-    def unsaved_message(self) -> str:
-        return "描いた墨消しの範囲をまだ書き出していません。"
+        msg = (f"{Path(self.source_path).name} の{result.box_count}か所を墨消ししました"
+               f"（{pages}ページは画像になりました）。")
+        if self.evidence.retire_errors:
+            msg += " 旧版に移せなかったもの：" + "、".join(self.evidence.retire_errors)
+        self.close_entry()
+        self.detour_finished.emit(msg)
 
     def shutdown(self) -> None:
         self.stop_loading()

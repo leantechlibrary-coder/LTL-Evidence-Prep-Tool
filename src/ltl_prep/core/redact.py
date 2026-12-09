@@ -199,8 +199,11 @@ def verify_redacted(data: bytes, by_page: dict[int, list[pymupdf.Rect]], page_co
                         raise RedactionCheckError(f"{where}の墨消しの範囲が黒く塗られていません。")
 
 
-def redact_pdf(src: str, boxes) -> RedactResult:
+def redact_pdf(src: str, boxes, work_dir: str | None = None) -> RedactResult:
     """src の指定範囲を墨消しして、新しいフォルダへ書き出す。
+
+    work_dir（証拠一覧の作業フォルダ）を渡すと、その中の 0_墨消し に新しい名前で書く
+    （同じ作業の2回目以降は「…_墨消し_2.pdf」）。渡さなければ src の隣に作業フォルダを作る。
 
     範囲がおかしい・パスワード付き・読めないPDFは ValueError。
     書き出し前の確認に通らなければ RedactionCheckError（出力フォルダは作らない）。
@@ -216,9 +219,13 @@ def redact_pdf(src: str, boxes) -> RedactResult:
         data = build_redacted(doc, by_page)   # doc はメモリ上で書き換わるだけ。元ファイルは保存しない
     verify_redacted(data, by_page, page_count)
 
-    work_dir = safepath.make_unique_dir(src_p.parent, stem + safepath.WORKSPACE_SUFFIX)
-    out_dir = safepath.make_unique_dir(work_dir, safepath.STEP_REDACT)
-    dest = safepath.safe_output_path(out_dir, output_name(stem))
+    if work_dir:
+        out_dir = safepath.step_dir(work_dir, safepath.STEP_REDACT)
+        dest = safepath.versioned_path(out_dir, Path(output_name(stem)).stem)
+    else:
+        ws = safepath.make_unique_dir(src_p.parent, stem + safepath.WORKSPACE_SUFFIX)
+        out_dir = safepath.make_unique_dir(ws, safepath.STEP_REDACT)
+        dest = safepath.safe_output_path(out_dir, output_name(stem))
     with safepath.open_new(dest) as f:
         f.write(data)
     return RedactResult(output_dir=str(out_dir), output_file=str(dest), pages=sorted(by_page),

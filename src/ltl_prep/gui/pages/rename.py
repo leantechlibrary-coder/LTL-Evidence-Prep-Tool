@@ -1,14 +1,18 @@
-"""4. ファイル名変換の画面。
+"""ファイル名変換の画面。
 
 証拠説明書の（号証, 標目）とフォルダ内のPDFを突き合わせ、提出用のファイル名にそろえた一式を
 「元フォルダ名_提出用」へ書き出す（移植元 LTL-Evidence-Filename-Tool app.py の流れを引き継ぐ）。
 
 号証と標目は、証拠説明書ファイル（xlsx / csv / docx）から読み込むか、2列をコピーして貼り付ける。
 ファイルから読み込んだ内容も貼り付け欄に入るので、その場で直せる。
+
+番号付与から続けてきたときは、番号付与を解除している間・番号を付け直した後は、古い番号のPDFで
+提出用を作らない（レビュー N3）。書き出さない号証（PDFなし・重複）は実行前と結果に必ず出す（M3）。
 """
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from PyQt6.QtCore import QTimer
@@ -46,6 +50,8 @@ PLACEHOLDER = (
     "甲3-1~2\t写真"
 )
 MAX_ERRORS_SHOWN = 10
+STALE_NOTE = ("番号付与を解除しているか、番号を付け直しました。古い番号のPDFで提出用を作らないよう、"
+              "書き出しを止めています。番号を付け、証拠説明書を書き出し直してから進んでください。")
 
 
 def records_to_text(records: list[tuple[str, str]]) -> str:
@@ -63,7 +69,7 @@ def plan_label(p: rename.Plan) -> str:
 
 
 class RenamePage(Page):
-    TITLE = "4. ファイル名変換"
+    TITLE = "ファイル名変換"
     LEAD = ("完成した証拠説明書をもとに、提出用のファイル名にそろえたPDF一式を作ります。"
             "元のフォルダは変更せず、新しい「提出用」フォルダに書き出します。")
     RUN_LABEL = "提出用に書き出す"
@@ -71,6 +77,10 @@ class RenamePage(Page):
 
     def build_body(self) -> None:
         self.plans: list[rename.Plan] = []
+        self.evidence = self.context.get("evidence")
+        self._from_stamp = None        # 番号付与から続けてきたとき、その番号付けの記録
+        self._loaded_records: list = []
+        self._loaded_sig: tuple = ()   # 読み込んだ証拠説明書の大きさと更新日時（直されたら読み直す）
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.setInterval(250)
@@ -87,6 +97,9 @@ class RenamePage(Page):
         self.folder_warn = error_label()
         self.folder_warn.hide()
         self.body.addWidget(self.folder_warn)
+        self.stale_note = NoteBox(STALE_NOTE)
+        self.stale_note.hide()
+        self.body.addWidget(self.stale_note)
 
         row2 = QHBoxLayout()
         lb2 = QLabel("証拠説明書")
@@ -139,6 +152,9 @@ class RenamePage(Page):
 
     def _on_folder_changed(self, folder: str) -> None:
         self.clear_messages()
+        # 番号付与の出力なら、その番号付けを覚える（解除・付け直しの後は書き出させない）
+        self._from_stamp = (self.evidence.stamp if self.evidence is not None
+                            and self.evidence.is_stamp_dir(folder) else None)
         self.folder_warn.hide()
         if folder:
             total, readable = rename.folder_pdf_stats(folder)
@@ -148,7 +164,7 @@ class RenamePage(Page):
                 self.folder_warn.show()
             elif readable == 0:
                 self.folder_warn.setText(f"このフォルダのPDF（{total}件）は、どれもファイル名から号証を読めません。"
-                                         "まだ番号を付けていなければ、先に「2. 証拠番号付与」で付けてください。")
+                                         "まだ番号を付けていなければ、先に「証拠番号付与」で付けてください。")
                 self.folder_warn.show()
         self.refresh_preview()
 
@@ -156,6 +172,12 @@ class RenamePage(Page):
         self.clear_messages()
         if not path:
             return
+        edited = parse_pasted(self.text.toPlainText()) != self._loaded_records and self.text.toPlainText().strip()
+        if edited:
+            ans = QMessageBox.question(self, self.TITLE,
+                                       "欄の中身を直しています。証拠説明書を読み直すと、直した中身は消えます。読み直しますか？")
+            if ans != QMessageBox.StandardButton.Yes:
+                return
         try:
             records = read_records(path)
         except Exception as exc:  # noqa: BLE001 — 壊れたファイル・未対応の中身
@@ -166,6 +188,12 @@ class RenamePage(Page):
             self.show_error("この証拠説明書から号証を読み取れませんでした。号証と標目の2列をコピーして貼り付けてください。")
             return
         self.text.setPlainText(records_to_text(records))
+        self._loaded_records = parse_pasted(self.text.toPlainText())
+        try:
+            st = os.stat(path)
+            self._loaded_sig = (path, st.st_size, st.st_mtime_ns)
+        except OSError:
+            self._loaded_sig = ()
         self._timer.stop()
         self.refresh_preview()
         self.status_message.emit(f"証拠説明書から{len(records)}行を読み込みました。")
@@ -222,10 +250,53 @@ class RenamePage(Page):
         self.summary.setText(" ／ ".join(parts))
 
     # --- 実行 ---
+    def is_stale(self) -> bool:
+        if self.evidence is None or self._from_stamp is None:
+            return False
+        return not self.evidence.locked or self.evidence.stamp is not self._from_stamp
+
+    def refresh(self) -> None:
+        super().refresh()
+        if hasattr(self, "stale_note"):
+            self.stale_note.setVisible(self.is_stale())
+
     def can_run(self) -> bool:
-        return any(p.will_output for p in getattr(self, "plans", []))
+        return any(p.will_output for p in getattr(self, "plans", [])) and not self.is_stale()
+
+    def _schedule_changed(self) -> bool:
+        """読み込んだ証拠説明書が、その後で保存し直されたか。"""
+        if not self._loaded_sig:
+            return False
+        path, size, mtime = self._loaded_sig
+        try:
+            st = os.stat(path)
+        except OSError:
+            return False
+        return (st.st_size, st.st_mtime_ns) != (size, mtime)
+
+    def skipped_plans(self) -> list:
+        return [p for p in self.plans if p.status in (rename.STATUS_NO_PDF, rename.STATUS_COLLISION)]
 
     def run(self) -> None:
+        if self.is_stale():
+            self.show_error(STALE_NOTE)
+            return
+        if self._schedule_changed():
+            ans = QMessageBox.question(self, self.TITLE, "読み込んだ後で、証拠説明書が保存し直されています。"
+                                       "読み直してから書き出しますか？（「いいえ」でやめます）")
+            if ans == QMessageBox.StandardButton.Yes:
+                self._loaded_records = parse_pasted(self.text.toPlainText())   # 直した欄の確認はしない
+                self._on_file_changed(self.schedule_file.path())
+            return
+        skipped = self.skipped_plans()
+        if skipped:
+            ans = QMessageBox.question(
+                self, self.TITLE,
+                f"次の{len(skipped)}件は書き出しません（提出用に入りません）。このまま書き出しますか？\n\n"
+                + "\n".join(f"・{plan_label(p) or p.current_name or '？'}：{STATUS_LABEL.get(p.status, p.status)}"
+                            for p in skipped[:MAX_ERRORS_SHOWN]))
+            if ans != QMessageBox.StandardButton.Yes:
+                return
         extras: list[tuple[str, list[str]]] = []
         for p in self.plans:
             if not p.will_output:
@@ -270,12 +341,23 @@ class RenamePage(Page):
         results, out_dir = res
         ok = [p for p, succeeded, _m in results if succeeded]
         failed = [(p, m) for p, succeeded, m in results if not succeeded]
+        if self.evidence is not None and self._from_stamp is not None:
+            self.evidence.register_output(out_dir)   # 番号を付け直したら旧版へ移す
         self.show_result(f"提出用に{len(ok)}件を書き出しました。出力先：{out_dir}", out_dir if ok else None)
+        lines = []
+        skipped = self.skipped_plans()
+        if skipped:   # 書き出さなかった号証は必ず出す（欠けたまま完成に見せない。レビュー M3）
+            lines.append("書き出していない号証：" + "、".join(
+                f"{plan_label(p) or p.current_name or '？'}（{STATUS_LABEL.get(p.status, p.status)}）"
+                for p in skipped[:MAX_ERRORS_SHOWN]) + (f" ほか{len(skipped) - MAX_ERRORS_SHOWN}件"
+                                                        if len(skipped) > MAX_ERRORS_SHOWN else ""))
         if failed:
-            lines = [f"・{p.current_name or p.new_name}：{m}" for p, m in failed[:MAX_ERRORS_SHOWN]]
+            lines.append(f"{len(failed)}件は書き出せませんでした：")
+            lines += [f"・{p.current_name or p.new_name}：{m}" for p, m in failed[:MAX_ERRORS_SHOWN]]
             if len(failed) > MAX_ERRORS_SHOWN:
                 lines.append(f"…ほか{len(failed) - MAX_ERRORS_SHOWN}件")
-            self.show_error(f"{len(failed)}件は書き出せませんでした：\n" + "\n".join(lines))
+        if lines:
+            self.show_error("\n".join(lines))
 
     def shutdown(self) -> None:
         self._timer.stop()
