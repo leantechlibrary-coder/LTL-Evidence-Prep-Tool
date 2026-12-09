@@ -104,12 +104,16 @@ class PathPicker(QWidget):
             return p.is_dir()
         return p.is_file() and (not self.exts or p.suffix.lower() in self.exts)
 
-    def set_path(self, path: str) -> bool:
-        """受け付けられるパスなら設定して True。そうでなければ何もしない。"""
+    def set_path(self, path: str, force: bool = False) -> bool:
+        """受け付けられるパスなら設定して True。そうでなければ何もしない。
+
+        同じパスなら changed を出さない。ただし force（人が「参照」かドロップで選び直したとき）は
+        同じパスでも出す（直したファイルを選び直したら読み直すため。レビュー M4）。
+        """
         if not path or not self.accepts(path):
             return False
         path = os.path.normpath(path)
-        if path != self.edit.text():
+        if path != self.edit.text() or force:
             self.edit.setText(path)
             self.edit.setToolTip(path)
             self.changed.emit(path)
@@ -130,7 +134,7 @@ class PathPicker(QWidget):
             filt = "対応ファイル (" + " ".join("*" + e for e in self.exts) + ")" if self.exts else ""
             chosen, _ = QFileDialog.getOpenFileName(self, "ファイルを選択", start, filt)
         if chosen:
-            self.set_path(chosen)
+            self.set_path(chosen, force=True)
 
     # --- ドラッグ＆ドロップ ---
     def dragEnterEvent(self, e):  # noqa: N802 (Qt の名前)
@@ -142,7 +146,7 @@ class PathPicker(QWidget):
 
     def dropEvent(self, e):  # noqa: N802
         paths = local_paths(e.mimeData())
-        if len(paths) == 1 and self.set_path(paths[0]):
+        if len(paths) == 1 and self.set_path(paths[0], force=True):
             e.acceptProposedAction()
         else:
             e.ignore()

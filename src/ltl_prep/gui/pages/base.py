@@ -16,9 +16,14 @@ from pathlib import Path
 from PyQt6.QtCore import Qt, QUrl, pyqtSignal
 from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWidgets import (
-    QFrame, QHBoxLayout, QLabel, QProgressBar, QPushButton, QScrollArea,
+    QAbstractButton, QAbstractItemView, QAbstractSlider, QAbstractSpinBox, QComboBox, QFrame,
+    QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea,
     QVBoxLayout, QWidget,
 )
+
+# 処理中に止める入力部品の種類（レビュー H1：処理中に足した入力が出力に入らないまま進むのを防ぐ）
+INPUT_TYPES = (QAbstractButton, QAbstractItemView, QAbstractSpinBox, QAbstractSlider, QComboBox,
+               QLineEdit, QPlainTextEdit)
 
 from ..widgets import error_label, primary_button, sub_label
 from ..worker import Job, JobRunner
@@ -31,6 +36,7 @@ class Page(QWidget):
       TITLE, LEAD     見出しと説明
       RUN_LABEL       実行ボタンの文言（空なら実行ボタンを出さない）
       NEXT_LABEL      結果欄の「次へ」ボタンの文言（空なら出さない）
+      BACK_LABEL      実行ボタンの左に置く2つ目のボタンの文言（空なら出さない。on_back() を呼ぶ）
       build_body()    本文の部品を self.body に足す
       run()           実行ボタンが押されたときの処理
       accept_input()  前の段階から出力フォルダを受け取る
@@ -40,6 +46,7 @@ class Page(QWidget):
     LEAD = ""
     RUN_LABEL = ""
     NEXT_LABEL = ""
+    BACK_LABEL = ""
     BODY_EXPANDS = False   # True なら本文を画面の高さいっぱいに広げる（一覧を置く画面）
 
     forward_requested = pyqtSignal(str, str)   # 次の段階へ渡すフォルダ, 証拠説明書ファイル（なければ ""）
@@ -54,6 +61,8 @@ class Page(QWidget):
         self._forward_folder = ""
         self._forward_extra = ""
         self.runner: JobRunner | None = None   # メイン画面が設定する
+        self._busy = False
+        self._locked_inputs: list[QWidget] = []
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -63,6 +72,7 @@ class Page(QWidget):
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         inner = QWidget()
+        self._inner = inner
         inner.setObjectName("pageArea")
         scroll.setWidget(inner)
         outer.addWidget(scroll, 1)
@@ -71,11 +81,12 @@ class Page(QWidget):
         lay.setContentsMargins(28, 22, 28, 16)
         lay.setSpacing(12)
 
-        title = QLabel(self.TITLE)
-        title.setObjectName("pageTitle")
-        lay.addWidget(title)
-        if self.LEAD:
-            lay.addWidget(sub_label(self.LEAD))
+        self.title_label = QLabel(self.TITLE)
+        self.title_label.setObjectName("pageTitle")
+        lay.addWidget(self.title_label)
+        self.lead_label = sub_label(self.LEAD)
+        self.lead_label.setVisible(bool(self.LEAD))
+        lay.addWidget(self.lead_label)
 
         self.body = QVBoxLayout()
         self.body.setSpacing(10)
@@ -124,6 +135,10 @@ class Page(QWidget):
         self.progress.hide()
         fl.addWidget(self.progress, 1)
         fl.addStretch(0)
+        self.back_button = QPushButton(self.BACK_LABEL or "戻る")
+        self.back_button.clicked.connect(self.on_back)
+        self.back_button.setVisible(bool(self.BACK_LABEL))
+        fl.addWidget(self.back_button)
         self.run_button = primary_button(self.RUN_LABEL or "実行")
         self.run_button.clicked.connect(self._on_run_clicked)
         self.run_button.setVisible(bool(self.RUN_LABEL))
@@ -147,6 +162,13 @@ class Page(QWidget):
     def accept_input(self, folder: str, schedule_file: str = "") -> None:
         """前の段階の出力を受け取る。既定では何もしない。"""
 
+    def on_back(self) -> None:
+        """BACK_LABEL のボタンが押されたとき。"""
+
+    def busy_keep(self) -> list[QWidget]:
+        """処理中も止めない部品（中止ボタンなど）。"""
+        return []
+
     def has_unsaved(self) -> bool:
         """書き出していない入力があるか（終了時の確認に使う）。"""
         return False
@@ -165,11 +187,29 @@ class Page(QWidget):
         self.run_button.setEnabled(not busy and self.can_run())
 
     def set_busy(self, busy: bool) -> None:
+        """この画面の処理の始まりと終わり。処理中は本文の入力部品を止める（終われば元に戻す）。"""
+        self._busy = busy
         self.progress.setVisible(busy)
         if busy:
             self.progress.setRange(0, 0)   # 件数が分かるまでは動く表示
             self.clear_messages()
+            keep = set(map(id, self.busy_keep()))
+            self._locked_inputs = [w for w in self._inner.findChildren(QWidget)
+                                   if (isinstance(w, INPUT_TYPES) or w.property("busyLock"))
+                                   and w.isEnabled() and id(w) not in keep]
+            for w in self._locked_inputs:
+                w.setEnabled(False)
+            self.back_button.setEnabled(False)
+        else:
+            for w in self._locked_inputs:
+                w.setEnabled(True)
+            self._locked_inputs = []
+            self.back_button.setEnabled(True)
         self.refresh()
+
+    def is_busy(self) -> bool:
+        """この画面の処理の途中か。"""
+        return self._busy
 
     def start_job(self, job: Job, on_done) -> bool:
         """処理を別スレッドで始める。終わったら on_done(戻り値) を呼ぶ。失敗は画面に出す。"""

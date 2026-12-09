@@ -89,13 +89,29 @@ STEP_SPLIT = "1_分割"
 STEP_STAMP = "2_番号付"
 STEP_SCHEDULE = "3_証拠説明書"
 STEP_RENAME = "4_提出用"
+OLD_FOLDER = "旧版"   # 作り直した出力の前の版を移す先（作業フォルダの直下）
 _STEP_RE = re.compile(r"^[0-4]_")
+# 同じ名前の作業フォルダがすでにあると make_unique_dir が _2, _3 … を付けるので、それも作業フォルダとみなす
+_WORKSPACE_RE = re.compile(re.escape(WORKSPACE_SUFFIX) + r"(_\d+)?$")
+
+
+def is_workspace(folder: str | os.PathLike) -> bool:
+    """作業フォルダ（…_書証準備、…_書証準備_2 など）か。名前だけで判断する。"""
+    return bool(_WORKSPACE_RE.search(Path(folder).name))
 
 
 def is_step_folder(folder: str | os.PathLike) -> bool:
     """作業フォルダ（…_書証準備）の直下にある段階フォルダ（0_… 〜 4_…）か。"""
     p = Path(folder)
-    return bool(_STEP_RE.match(p.name)) and p.parent.name.endswith(WORKSPACE_SUFFIX)
+    return bool(_STEP_RE.match(p.name)) and is_workspace(p.parent)
+
+
+def workspace_of(path: str | os.PathLike) -> Path | None:
+    """path を含む作業フォルダ（いちばん近いもの）。なければ None。"""
+    for parent in Path(path).resolve().parents:
+        if is_workspace(parent):
+            return parent
+    return None
 
 
 def make_output_dir(src_folder: str | os.PathLike, suffix: str, step: str | None = None) -> Path:
@@ -133,6 +149,76 @@ def make_unique_dir(parent: str | os.PathLike, base: str) -> Path:
         except FileExistsError:
             continue
     raise UnsafePathError("出力フォルダを作れません（同名のフォルダが多すぎます）。")
+
+
+def step_dir(work_dir: str | os.PathLike, step: str) -> Path:
+    """作業フォルダの中の段階フォルダ（0_墨消し など）。なければ作る。
+
+    証拠一覧が持つ作業フォルダの中だけで使う（同じ作業の2回目以降の出力を同じ段階フォルダに
+    版を分けて置くため）。ファイルは versioned_path で新しい名前にするので、上書きはしない。
+    """
+    work = Path(work_dir).resolve()
+    if not work.is_dir() or not is_workspace(work):
+        raise UnsafePathError(f"作業フォルダではありません: {work}")
+    if not _STEP_RE.match(step):
+        raise UnsafePathError(f"段階フォルダの名前が不正です: {step}")
+    validate_filename(step)
+    d = work / step
+    d.mkdir(exist_ok=True)
+    if d.is_symlink() or not d.is_dir():
+        raise UnsafePathError(f"段階フォルダを作れません: {d}")
+    return d
+
+
+def version_stem(stem: str, version: int) -> str:
+    """版の付いた名前。1版目はそのまま、2版目から「_2」「_3」…。"""
+    return stem if version <= 1 else f"{stem}_{version}"
+
+
+def versioned_path(out_dir: str | os.PathLike, stem: str, ext: str = ".pdf") -> Path:
+    """out_dir の中の、まだない名前（stem.pdf、stem_2.pdf …）を返す。"""
+    for v in range(1, 1000):
+        name = version_stem(stem, v) + ext
+        if not (Path(out_dir) / name).exists():
+            return safe_output_path(out_dir, name)
+    raise UnsafePathError("出力ファイルを作れません（同名のファイルが多すぎます）。")
+
+
+def retire(path: str | os.PathLike, work_dir: str | os.PathLike) -> Path:
+    """作業フォルダの中の古い出力（ファイルかフォルダ）を、作業フォルダの「旧版」へ移す。
+
+    消さない・上書きしない。移す先は 旧版/<元の段階フォルダ名>/<名前>（同名があれば _2 …）。
+    作業フォルダの外のもの・旧版の中のもの・作業フォルダそのものは移さない（UnsafePathError）。
+    戻り値は移した先。
+    """
+    work = Path(work_dir).resolve()
+    src = Path(path)
+    if src.is_symlink():
+        raise UnsafePathError(f"リンクは移しません: {src}")
+    src = src.resolve()
+    if not is_workspace(work):
+        raise UnsafePathError(f"作業フォルダではありません: {work}")
+    try:
+        rel = src.relative_to(work)
+    except ValueError:
+        raise UnsafePathError(f"作業フォルダの外のものは移しません: {src}") from None
+    if not rel.parts or rel.parts[0] == OLD_FOLDER:
+        raise UnsafePathError(f"移せません: {src}")
+    if not src.exists():
+        raise UnsafePathError(f"見つかりません: {src}")
+    dest_dir = work / OLD_FOLDER / Path(*rel.parts[:-1]) if len(rel.parts) > 1 else work / OLD_FOLDER
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    stem, ext = (src.stem, src.suffix) if src.is_file() else (src.name, "")
+    for v in range(1, 1000):
+        dest = dest_dir / (version_stem(stem, v) + ext)
+        if dest.exists():
+            continue
+        if src.is_file():
+            _rename_no_replace(src, dest)
+        else:
+            os.rename(src, dest)   # 直前に無いことを確かめた名前へ
+        return dest
+    raise UnsafePathError("旧版に移せません（同名が多すぎます）。")
 
 
 def safe_output_path(out_dir: str | os.PathLike, name: str) -> Path:
