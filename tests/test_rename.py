@@ -298,3 +298,24 @@ def test_pdf_extras_and_strip_metadata(tmp_path):
     with pymupdf.open(os.path.join(out_dir, "甲001 契約書.pdf")) as out:
         assert not out.metadata.get("author") and not out.metadata.get("title")
         assert out.embfile_count() == 1 and out[0].first_annot is not None
+
+
+@pytest.mark.parametrize("cell", ["甲1-1~2", "甲００１－１～２", "甲第１号証の１～２", "甲001ｰ1〜2", "甲001‐1∼2"])
+def test_branch_bundle_full_width_marks(branch_dir, cell):
+    """全角の数字・ハイフン・「～」で書いた範囲も、手引の半角「甲001-1~2」として結合する。"""
+    plans = rename.build_plan(str(branch_dir), RI.parse_pasted(f"{cell}\t診断書\n"))
+    assert plans[0].status == rename.STATUS_MERGE
+    assert plans[0].new_name == "甲001-1~2 診断書.pdf"
+
+
+def test_schedule_merged_row_merges_in_rename(branch_dir, tmp_path):
+    """証拠説明書で枝番をまとめた行は、ファイル名変換で1つのPDFに結合する。個別の行は結合しない。"""
+    from ltl_prep.core import schedule as sc
+    items = sc.collect_items(str(branch_dir))
+    merged, _ = sc.merge_branches([it for it in items if it.evidence_number.startswith("甲001-")])
+    merged.title = "診断書"
+    x = tmp_path / "説明書.xlsx"
+    x.write_bytes(sc.build_schedule_xlsx([merged]))
+    plans = rename.build_plan(str(branch_dir), RI.read_records(str(x)))
+    assert [(p.status, p.new_name) for p in plans if p.status == rename.STATUS_MERGE] == \
+        [(rename.STATUS_MERGE, "甲001-1~2 診断書.pdf")]

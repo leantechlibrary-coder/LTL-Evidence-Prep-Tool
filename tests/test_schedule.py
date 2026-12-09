@@ -1,4 +1,5 @@
 import json
+import io
 
 import openpyxl
 import pymupdf
@@ -164,3 +165,57 @@ def test_old_style_has_form_column_and_no_note():
     assert [ws.cell(12, c).value for c in range(1, 8)] == \
         ["甲001", "売買契約書", "写し", "R6.3.15", "株式会社山田商事", "売買契約の成立", "紙を電子化"]
     assert "写しの別" in ws["C11"].value
+
+
+# ---- 枝番の行をまとめる・分ける ----
+
+def _branch_items():
+    return [sc.EvidenceItem(path=f"/x/甲003-{b}.pdf", evidence_number=f"甲003-{b}", title="領収書",
+                            date=d, author="株式会社A", purpose="代金を支払った事実", remark=rm)
+            for b, d, rm in ((1, "R6.3.1", ""), (2, "R6.4.1", "紙を電子化"), (3, "2024年5月31日", "紙を電子化"))]
+
+
+def test_merge_branches_writes_one_row():
+    items = _branch_items()
+    merged, differ = sc.merge_branches(list(reversed(items)))   # 選んだ順に関係なく枝番順
+    assert merged.evidence_number == "甲003-1~3"
+    assert merged.path == "/x/甲003-1.pdf" and merged.paths == [it.path for it in items]
+    assert (merged.title, merged.author, merged.purpose) == ("領収書", "株式会社A", "代金を支払った事実")
+    assert merged.date == "R6.3.1～R6.5.31" and merged.remark == "紙を電子化"
+    assert differ == {"date"}
+    assert sc.split_branches(merged) == items
+
+
+def test_merge_branches_takes_first_when_titles_differ():
+    items = _branch_items()[:2]
+    items[1].title = "請求書"
+    merged, differ = sc.merge_branches(items)
+    assert merged.evidence_number == "甲003-1~2" and merged.title == "領収書"
+    assert "title" in differ
+
+
+@pytest.mark.parametrize("numbers, word", [
+    (["甲003-1"], "2つ以上"),
+    (["甲003-1", "甲004-1"], "同じ番号"),
+    (["甲003-1", "甲003-3"], "続いた枝番"),
+    (["甲003", "甲003-1"], "枝番がありません"),
+    (["甲003-1", "甲003-1"], "重なって"),
+    (["甲003-1", "乙003-2"], "同じ番号"),
+])
+def test_merge_error(numbers, word):
+    items = [sc.EvidenceItem(path=f"/x/{i}.pdf", evidence_number=n) for i, n in enumerate(numbers)]
+    assert word in sc.merge_error(items)
+    with pytest.raises(ValueError):
+        sc.merge_branches(items)
+
+
+def test_merged_row_cannot_be_merged_again():
+    merged, _ = sc.merge_branches(_branch_items()[:2])
+    other = sc.EvidenceItem(path="/x/c.pdf", evidence_number="甲003-3")
+    assert "さらに" in sc.merge_error([merged, other])
+
+
+def test_xlsx_writes_merged_row_once(tmp_path):
+    merged, _ = sc.merge_branches(_branch_items())
+    ws = openpyxl.load_workbook(io.BytesIO(sc.build_schedule_xlsx([merged]))).active
+    assert ws["A12"].value == "甲003-1~3" and ws["A13"].value is None

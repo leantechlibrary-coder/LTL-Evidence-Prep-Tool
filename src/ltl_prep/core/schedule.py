@@ -6,6 +6,7 @@
   - AIに送る1ページ目の画像を作る（render_first_page_png）
   - AIへの指示文（EXTRACTION_PROMPT）と、返答の検証（validate_extraction）
   - 和暦への変換（to_wareki）
+  - 枝番の行をまとめる・分ける（merge_branches / split_branches）
   - 証拠説明書 xlsx の書き出し（write_schedule_xlsx）
 
 AIとの通信はここでは行わない（ai/ パッケージの役目）。
@@ -21,7 +22,7 @@ from pathlib import Path
 import pymupdf
 
 from ltl_prep.core import safepath
-from ltl_prep.core.kosho import Kosho, KoshoRange, parse_cell
+from ltl_prep.core.kosho import Kosho, KoshoRange, parse_cell, parse_kosho
 
 # ---------------------------------------------------------------------------
 # 号証の収集と並べ替え
@@ -42,6 +43,13 @@ class EvidenceItem:
     remark: str = ""
     form: str = ""              # 提出の形：""（電磁的記録）・「原本」・「写し」
     sort_key: tuple = field(default=(), repr=False)
+    # 枝番をまとめた行（甲003-1~3）だけ：まとめる前の行（枝番順）。path は先頭の枝番のPDF。
+    parts: list["EvidenceItem"] = field(default_factory=list, repr=False)
+
+    @property
+    def paths(self) -> list[str]:
+        """この行のPDF（まとめた行は枝番順のすべて）。"""
+        return [p.path for p in self.parts] if self.parts else [self.path]
 
 
 FORMS = ("", "原本", "写し")
@@ -91,6 +99,82 @@ def collect_items(folder: str) -> list[EvidenceItem]:
 
 
 DUPLICATE_REMARK = "同じ号証のPDFが複数あります（要確認）"
+
+
+# ---------------------------------------------------------------------------
+# 枝番の行をまとめる・分ける
+# ---------------------------------------------------------------------------
+# 枝番ごとに分けたPDF（甲003-1・甲003-2・甲003-3）を、証拠説明書では1行（甲003-1~3）で書きたいときに使う。
+# 手引（mints）の書き方にそろえ、号証は半角の「-」「~」で書く。ファイル名変換は、説明書の号証が
+# 範囲表記の行の枝番PDFを1つに結合する（手引29頁：枝番を付けて1ファイルで出すときは「甲001-1~20」）。
+
+MERGE_FIELDS = ("title", "form", "date", "author", "purpose", "remark")
+DATE_RANGE_SEP = "～"
+
+
+def merge_error(items: list[EvidenceItem]) -> str:
+    """まとめられないときの理由（まとめられるなら空）。"""
+    if len(items) < 2:
+        return "まとめる枝番の行を2つ以上選んでください。"
+    keys = []
+    for it in items:
+        if it.parts:
+            return "まとめた行は、さらにまとめられません。先に「分ける」で戻してください。"
+        k = parse_kosho(it.evidence_number) if it.evidence_number else None
+        if not isinstance(k, Kosho) or k.branch is None:
+            name = it.evidence_number or "号証のない行"
+            return f"枝番の行だけをまとめられます（{name} は枝番がありません）。"
+        keys.append(k)
+    if len({(k.seibetsu, k.kigou, k.number) for k in keys}) > 1:
+        return "同じ番号の枝番だけをまとめられます（例：甲003-1〜甲003-3）。"
+    branches = sorted(k.branch for k in keys)
+    if len(set(branches)) != len(branches):
+        return "同じ枝番の行が重なっています。ファイルを確かめてください。"
+    if branches != list(range(branches[0], branches[-1] + 1)):
+        return "続いた枝番だけをまとめられます（間の枝番も選んでください）。"
+    return ""
+
+
+def merge_branches(items: list[EvidenceItem]) -> tuple[EvidenceItem, set[str]]:
+    """枝番の行を1行（甲003-1~3）にまとめる。(まとめた行, 行ごとに中身が違った欄) を返す。
+
+    欄の中身は、すべて同じ（空を除く）ならそれを使う。違うときは、作成年月日は「最初～最後」、
+    備考はつなげ、ほかは先頭の枝番の中身を使う。違った欄（備考を除く）は人に確かめてもらう。
+    まとめられないときは ValueError（理由は merge_error と同じ）。
+    """
+    err = merge_error(items)
+    if err:
+        raise ValueError(err)
+    parts = sorted(items, key=lambda it: parse_kosho(it.evidence_number).branch)
+    first = parse_kosho(parts[0].evidence_number)
+    last = parse_kosho(parts[-1].evidence_number)
+    label = f"{first.seibetsu}{first.kigou}{first.number:03d}-{first.branch}~{last.branch}"
+    merged = EvidenceItem(path=parts[0].path, evidence_number=label, sort_key=parts[0].sort_key,
+                          parts=list(parts))
+    differ: set[str] = set()
+    for key in MERGE_FIELDS:
+        values = [getattr(p, key) or "" for p in parts]
+        filled = [v for v in values if v.strip()]
+        uniq = list(dict.fromkeys(filled))
+        if len(uniq) <= 1:
+            value = uniq[0] if uniq else ""
+        elif key == "remark":
+            value = "、".join(uniq)
+        elif key == "date":
+            value = f"{to_wareki(filled[0])}{DATE_RANGE_SEP}{to_wareki(filled[-1])}"
+            differ.add(key)
+        else:
+            value = uniq[0]
+            differ.add(key)
+        setattr(merged, key, value)
+    return merged, differ
+
+
+def split_branches(item: EvidenceItem) -> list[EvidenceItem]:
+    """まとめた行を、まとめる前の行に戻す（まとめた後に入れた中身は戻した行には入らない）。"""
+    if not item.parts:
+        raise ValueError("まとめた行（甲003-1~3 のような行）を選んでください。")
+    return list(item.parts)
 
 
 # ---------------------------------------------------------------------------

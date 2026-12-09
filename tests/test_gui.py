@@ -1427,3 +1427,33 @@ def test_schedule_form_column_and_confirm(app, win, tmp_path, monkeypatch):
     assert asked == [(0, 3)]
     page.set_cell(0, "form", "でたらめ")
     assert page.items()[0].form == ""
+
+
+def test_schedule_merge_and_split_branch_rows(app, win, tmp_path):
+    from ltl_prep.gui.pages import schedule as schedule_page
+    d = _numbered_folder(tmp_path, names=("甲001.pdf", "甲002-1.pdf", "甲002-2.pdf", "甲002-3.pdf"))
+    page = win.pages["schedule"]
+    page.accept_input(str(d))
+    page.set_cell(1, "title", "領収書")
+    page.set_cell(2, "title", "領収書")
+    page.set_cell(1, "date", "R6.3.1")
+    page.set_cell(3, "date", "R6.5.1")
+    page._dirty = False
+    # 枝番でない行が混じるとまとめない
+    assert not page.merge_rows([0, 1])
+    assert page.table.rowCount() == 4
+    assert page.merge_rows([1, 2, 3])
+    assert [page.cell(r, "evidence_number") for r in range(page.table.rowCount())] == ["甲001", "甲002-1~3"]
+    assert page.cell(1, "title") == "領収書" and page.cell(1, "date") == "R6.3.1～R6.5.1"
+    assert page.row_path(1).endswith("甲002-1.pdf") and "ほか2件" in page.cell(1, "file")
+    assert page.table.item(1, 3).data(schedule_page.ROLE_GUESS)        # 日付が違った → 黄色
+    assert page.has_unsaved()
+    assert [it.evidence_number for it in page.items()] == ["甲001", "甲002-1~3"]
+    # 分けると元の3行に戻る
+    assert page.split_rows([1])
+    assert [page.cell(r, "evidence_number") for r in range(page.table.rowCount())] == \
+        ["甲001", "甲002-1", "甲002-2", "甲002-3"]
+    assert page.cell(3, "date") == "R6.5.1"
+    assert not page.split_rows([0])
+
+

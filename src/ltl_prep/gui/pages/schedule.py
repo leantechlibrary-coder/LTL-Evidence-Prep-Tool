@@ -8,6 +8,8 @@
 読み取れなかった行は備考に理由を書き、手入力に回す。
 最後に「Excelに書き出す」で、新しいフォルダに証拠説明書.xlsx を作る。
 表の右には、選んだ行のPDFのプレビューを出す（手入力しながら見るため。隠すこともできる）。
+枝番の行（甲003-1〜3）は「枝番をまとめる」で1行（甲003-1~3）にでき、「分ける」で元に戻せる。
+まとめた行は、読み取り・プレビューとも先頭の枝番のPDFを使う。
 """
 from __future__ import annotations
 
@@ -49,6 +51,11 @@ AI_KEYS = ("title", "date", "author", "purpose")
 ROLE_PATH = Qt.ItemDataRole.UserRole + 1
 FAIL_PREFIX = "読み取り失敗"
 ROLE_GUESS = Qt.ItemDataRole.UserRole + 2   # PCの中で推定した、確かでない欄
+ROLE_PARTS = Qt.ItemDataRole.UserRole + 3   # まとめた行：まとめる前の行 [(EvidenceItem, 黄色の欄)]
+MERGE_TIP = ("同じ番号の枝番の行（甲003-1・甲003-2・甲003-3）を選んで押すと、"
+             "証拠説明書では1行（甲003-1~3）で書きます。ファイル名変換では、この行の枝番のPDFを1つに結合します（手引29頁）。")
+SPLIT_TIP = "まとめた行を、まとめる前の行に戻します（まとめた後に入れた中身は戻した行には入りません）。"
+DIFFER_TIP = "まとめた枝番で中身が違っていた欄です（先頭の枝番の中身、日付は最初～最後にしました）。確かめてください。"
 GUESS_TIP = "PCの中で推定した下書きです。PDFと見比べて確かめてください（直すと色は消えます）。"
 # OCR（AIなし）の読み取りの限界。言い訳ではなく「PCの外に出さない」こととの引き換えとして書く
 LOCAL_READ_NOTE = ("書類をPCの外に出さない代わりに、読み取りはAIより控えめです。"
@@ -168,6 +175,14 @@ class SchedulePage(Page):
         ai_row = QHBoxLayout()
         self.dest_label = sub_label()
         ai_row.addWidget(self.dest_label, 1)
+        self.merge_button = QPushButton("枝番をまとめる")
+        self.merge_button.setToolTip(MERGE_TIP)
+        self.merge_button.clicked.connect(self._merge_selected)
+        ai_row.addWidget(self.merge_button)
+        self.split_button = QPushButton("分ける")
+        self.split_button.setToolTip(SPLIT_TIP)
+        self.split_button.clicked.connect(self._split_selected)
+        ai_row.addWidget(self.split_button)
         self.read_button = QPushButton("PDF読取")
         self.read_button.setToolTip("選んだ行の1ページ目を読み取ります。選んでいなければ、標目が空の行をすべて読み取ります。")
         self.read_button.clicked.connect(self._read)
@@ -323,20 +338,106 @@ class SchedulePage(Page):
             self.folder.set_path(folder)
 
     def _append_row(self, it: schedule.EvidenceItem) -> None:
-        r = self.table.rowCount()
+        self._insert_row(self.table.rowCount(), it)
+
+    def _insert_row(self, r: int, it: schedule.EvidenceItem, guess: set[str] = frozenset(),
+                    parts: list | None = None, guess_tip: str = GUESS_TIP) -> None:
+        """r 行目に行を入れる。parts はまとめた行のときだけ（まとめる前の行と、その黄色の欄）。"""
         self.table.insertRow(r)
+        paths = [p.path for p, _g in parts] if parts else [it.path]
+        file_text = Path(paths[0]).name + (f" ほか{len(paths) - 1}件" if len(paths) > 1 else "")
         values = {"evidence_number": it.evidence_number, "title": it.title, "form": it.form, "date": it.date,
                   "author": it.author, "purpose": it.purpose, "remark": it.remark,
-                  "file": Path(it.path).name}
+                  "file": file_text}
         for key, _h, editable in COLUMNS:
             cell = QTableWidgetItem(values[key])
             if not editable:
                 cell.setFlags(cell.flags() & ~Qt.ItemFlag.ItemIsEditable)
             if key == "evidence_number":
-                cell.setData(ROLE_PATH, it.path)
-                cell.setToolTip(it.path)
+                cell.setData(ROLE_PATH, paths[0])
+                cell.setToolTip("\n".join(paths))
+                if parts:
+                    cell.setData(ROLE_PARTS, list(parts))
+            if key == "file" and len(paths) > 1:
+                cell.setToolTip("\n".join(Path(p).name for p in paths))
             self.table.setItem(r, COL[key], cell)
+            if key in guess:
+                self._mark_guess(cell)
+                cell.setToolTip(guess_tip)
         self.table.setRowHeight(r, 56)
+
+    # --- 枝番をまとめる・分ける ---
+    def _selected_rows(self) -> list[int]:
+        return sorted({i.row() for i in self.table.selectionModel().selectedRows()})
+
+    def _row_item(self, r: int) -> schedule.EvidenceItem:
+        """表の r 行目を、書き出す前の形（整える前）で取り出す。"""
+        parts = self.table.item(r, COL["evidence_number"]).data(ROLE_PARTS) or []
+        return schedule.EvidenceItem(
+            path=self.row_path(r), evidence_number=self.cell(r, "evidence_number"),
+            title=self.cell(r, "title"), form=self.cell(r, "form"), date=self.cell(r, "date"),
+            author=self.cell(r, "author"), purpose=self.cell(r, "purpose"), remark=self.cell(r, "remark"),
+            parts=[p for p, _g in parts])
+
+    def _row_guess(self, r: int) -> set[str]:
+        return {k for k in (*AI_KEYS, "form", "remark")
+                if self.table.item(r, COL[k]) is not None and self.table.item(r, COL[k]).data(ROLE_GUESS)}
+
+    def merge_rows(self, rows: list[int]) -> bool:
+        """選んだ枝番の行を1行にまとめる（テストからも呼ぶ）。"""
+        self.clear_messages()
+        items = [self._row_item(r) for r in rows]
+        err = schedule.merge_error(items)
+        if err:
+            self.show_error(err)
+            return False
+        merged, differ = schedule.merge_branches(items)
+        by_path = {it.path: (it, self._row_guess(r)) for r, it in zip(rows, items)}
+        parts = [by_path[p.path] for p in merged.parts]
+        guess = set(differ)
+        for _it, g in parts:   # 確かめていない欄は、まとめても黄色のまま
+            guess |= {k for k in g if getattr(merged, k)}
+        self._loading = True
+        try:
+            for r in sorted(rows, reverse=True):
+                self.table.removeRow(r)
+            at = rows[0]
+            self._insert_row(at, merged, guess, parts, guess_tip=DIFFER_TIP)
+        finally:
+            self._loading = False
+        self._dirty = True
+        self.table.selectRow(at)
+        msg = f"{merged.evidence_number} の1行にまとめました（ファイル名変換では、PDFを1つに結合します）。"
+        if differ:
+            msg += " 枝番ごとに中身が違った欄を黄色にしたので、確かめてください。"
+        self.status_message.emit(msg)
+        return True
+
+    def split_rows(self, rows: list[int]) -> bool:
+        """まとめた行を、まとめる前の行に戻す（テストからも呼ぶ）。"""
+        self.clear_messages()
+        targets = [r for r in rows if self.table.item(r, COL["evidence_number"]).data(ROLE_PARTS)]
+        if not targets:
+            self.show_error("まとめた行（甲003-1~3 のような行）を選んでください。")
+            return False
+        self._loading = True
+        try:
+            for r in sorted(targets, reverse=True):
+                parts = self.table.item(r, COL["evidence_number"]).data(ROLE_PARTS)
+                self.table.removeRow(r)
+                for i, (it, g) in enumerate(parts):
+                    self._insert_row(r + i, it, g)
+        finally:
+            self._loading = False
+        self._dirty = True
+        self.status_message.emit("まとめる前の行に戻しました。")
+        return True
+
+    def _merge_selected(self) -> None:
+        self.merge_rows(self._selected_rows())
+
+    def _split_selected(self) -> None:
+        self.split_rows(self._selected_rows())
 
     def _on_current_changed(self, row: int, _col: int, _prev_row: int, _prev_col: int) -> None:
         it = self.table.item(row, COL["evidence_number"]) if 0 <= row < self.table.rowCount() else None
@@ -403,14 +504,18 @@ class SchedulePage(Page):
     # --- AIで読み取る ---
     def ai_target_rows(self) -> list[int]:
         """選んだ行。選んでいなければ標目が空の行すべて。"""
-        sel = sorted({i.row() for i in self.table.selectionModel().selectedRows()})
+        sel = self._selected_rows()
         if sel:
             return sel
         return [r for r in range(self.table.rowCount()) if not self.cell(r, "title").strip()]
 
     def _update_ai_button(self) -> None:
         busy = self.runner is not None and self.runner.busy
-        self.read_button.setEnabled(self.table.rowCount() > 0 and not busy)
+        ok = self.table.rowCount() > 0 and not busy
+        self.read_button.setEnabled(ok)
+        # 読み取り中に行を組み替えると、結果を返す先の行が変わるため止める
+        self.merge_button.setEnabled(ok)
+        self.split_button.setEnabled(ok)
 
     def refresh(self) -> None:
         super().refresh()
@@ -458,7 +563,8 @@ class SchedulePage(Page):
         started = self.start_job(job, self._ai_done)
         if started:
             self.cancel_button.show()
-            self.read_button.setEnabled(False)
+            for b in (self.read_button, self.merge_button, self.split_button):
+                b.setEnabled(False)
             self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         return started
 
@@ -528,7 +634,8 @@ class SchedulePage(Page):
         started = self.start_job(job, self._local_done)
         if started:
             self.cancel_button.show()
-            self.read_button.setEnabled(False)
+            for b in (self.read_button, self.merge_button, self.split_button):
+                b.setEnabled(False)
             self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         return started
 

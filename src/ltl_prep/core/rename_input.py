@@ -28,7 +28,7 @@ from __future__ import annotations
 import os
 import re
 
-from ltl_prep.core.kosho import is_kosho_cell, normalize_alnum
+from ltl_prep.core.kosho import BRANCH_SEP, RANGE_CHARS, is_kosho_cell, normalize_alnum
 
 Grid = list[list[str]]
 
@@ -37,10 +37,10 @@ _SEIBETSU = ("甲", "乙", "丙", "丁")
 
 # 番号セルの形（種別を除いた部分）。プレフィックス一致ではなく全体一致で、
 # "2024年契約書" のような標目を番号と誤認しないようにする。
-_BRANCH_SEP = "-ー‐−–—－の"
+_BRANCH_SEP = BRANCH_SEP
 _NUMCELL_RE = re.compile(
     r"^\s*[A-Za-z]?\s*(?:第)?\s*[0-9]{1,9}\s*(?:号証)?"
-    r"(?:\s*[" + _BRANCH_SEP + r"]\s*[0-9]{1,9}(?:\s*[~〜～]\s*[0-9]{0,9})?)?\s*$"
+    r"(?:\s*[" + _BRANCH_SEP + r"]\s*[0-9]{1,9}(?:\s*[" + re.escape(RANGE_CHARS) + r"]\s*[0-9]{0,9})?)?\s*$"
 )
 
 
