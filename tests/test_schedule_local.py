@@ -275,3 +275,32 @@ def test_scanner_layer_is_checked_with_own_ocr(tmp_path):
     assert d.author == "株式会社山田商事"
     assert d.remark == "紙を電子化"
     assert d.sure == set()
+
+
+def _ln(text, y0, size, x0=0.3, x1=0.7):
+    return sl.Line(text, x0, y0, x1, y0 + 0.02, size)
+
+
+_BODY = [_ln("本文の行です" + str(i), 0.5 + i * 0.03, 9.0, 0.1, 0.9) for i in range(8)]
+
+
+def test_title_skips_greeting_and_prefers_largest():
+    """タクシーの領収書：上の挨拶文ではなく、いちばん大きい「領収書」を標目にする（Opu 2026-12-10）。"""
+    lines = [_ln("ご利用ありがとうございました", 0.04, 13.0), _ln("領収書", 0.10, 20.0),
+             _ln("運賃 1,820円", 0.2, 10.0)] + _BODY
+    assert sl.guess_title(lines)[0] == "領収書"
+
+
+def test_title_largest_line_without_title_word():
+    lines = [_ln("ご乗車ありがとうございました", 0.03, 12.0), _ln("乗車記録", 0.08, 18.0),
+             _ln("車番 123", 0.15, 12.0)] + _BODY
+    assert sl.guess_title(lines) == ("乗車記録", False)
+
+
+def test_title_one_misread_character():
+    lines = [_ln("領収害", 0.08, 20.0)] + _BODY
+    assert sl.guess_title(lines) == ("領収書", False)
+
+
+def test_title_uniform_text_gives_nothing():
+    assert sl.guess_title(_BODY)[0] == ""

@@ -15,7 +15,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from PyQt6.QtCore import QTimer
+from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtGui import QColor, QFontDatabase
 from PyQt6.QtWidgets import (
     QAbstractItemView, QHBoxLayout, QHeaderView, QLabel, QMessageBox, QPlainTextEdit,
@@ -50,6 +50,8 @@ PLACEHOLDER = (
     "甲3-1~2\t写真"
 )
 MAX_ERRORS_SHOWN = 10
+EDITED_TIP = "証拠説明書の標目と違います。提出する証拠説明書も同じに直してください。"
+DONE_TIP = "書き出しました。フォルダ・号証・標目を変えると、もう一度書き出せます。"
 STALE_NOTE = ("番号付与を解除しているか、番号を付け直しました。古い番号のPDFで提出用を作らないよう、"
               "書き出しを止めています。番号を付け、証拠説明書を書き出し直してから進んでください。")
 
@@ -81,6 +83,8 @@ class RenamePage(Page):
         self._from_stamp = None        # 番号付与から続けてきたとき、その番号付けの記録
         self._loaded_records: list = []
         self._loaded_sig: tuple = ()   # 読み込んだ証拠説明書の大きさと更新日時（直されたら読み直す）
+        self._written_key = None       # 書き出したときの入力（同じ入力のまま何度も書き出さない）
+        self._filling_table = False
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.setInterval(250)
@@ -114,7 +118,7 @@ class RenamePage(Page):
 
         self.body.addWidget(NoteBox(
             "証拠説明書を選ぶと、号証と標目が下の欄に入ります。2列をコピーして直接貼り付けることもできます。"
-            "欄の中身はその場で直せます。\n"
+            "欄の中身や、下の表の標目はその場で直せます。\n"
             "枝番のファイル（甲001-1・甲001-2）は、証拠説明書の号証が「甲001-1~2」なら1つのPDFに結合します。"))
 
         self.text = QPlainTextEdit()
@@ -128,8 +132,11 @@ class RenamePage(Page):
         self.table = QTableWidget(0, 5)
         self.table.setHorizontalHeaderLabels(["号証", "標目", "今のファイル名", "→ 新しいファイル名", "状態"])
         self.table.verticalHeader().setVisible(False)
-        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.DoubleClicked
+                                   | QAbstractItemView.EditTrigger.EditKeyPressed
+                                   | QAbstractItemView.EditTrigger.AnyKeyPressed)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.itemChanged.connect(self._on_table_edited)
         hh = self.table.horizontalHeader()
         for i, w in enumerate((90, 160, 0, 0, 100)):
             if w:
@@ -224,9 +231,48 @@ class RenamePage(Page):
         self._fill_table()
         self.refresh()
 
+    def edited_rows(self) -> list[int]:
+        """標目を、読み込んだ証拠説明書と違うものに直した records の位置。"""
+        if not self._loaded_records:
+            return []
+        now = parse_pasted(self.text.toPlainText())
+        return [i for i, (a, b) in enumerate(zip(now, self._loaded_records)) if a[0] == b[0] and a[1] != b[1]]
+
+    def _on_table_edited(self, item) -> None:
+        """表の標目を直したら、号証・標目の欄の同じ行を直す（欄が中身のもとなので、そこから作り直す）。"""
+        if self._filling_table or item is None or item.column() != 1:
+            return
+        r = item.row()
+        if not (0 <= r < len(self.plans)) or self.plans[r].record is None:
+            return
+        new = " ".join(item.text().split())
+        recs = parse_pasted(self.text.toPlainText())
+        i = self.plans[r].record
+        if i >= len(recs) or not new or recs[i][1] == new:
+            QTimer.singleShot(0, self._fill_table)   # 空にした・変わらないときは元に戻す
+            return
+        recs[i] = (recs[i][0], new)
+        self.text.blockSignals(True)
+        self.text.setPlainText(records_to_text(recs))
+        self.text.blockSignals(False)
+        QTimer.singleShot(0, lambda: self._after_title_edit(r))
+
+    def _after_title_edit(self, r: int) -> None:
+        self.refresh_preview()
+        if r < self.table.rowCount():
+            self.table.setCurrentCell(r, 1)
+
     def _fill_table(self) -> None:
+        self._filling_table = True
+        try:
+            self._fill_table_rows()
+        finally:
+            self._filling_table = False
+
+    def _fill_table_rows(self) -> None:
         self.table.setRowCount(len(self.plans))
         counts = {s: 0 for s in STATUS_LABEL}
+        edited = set(self.edited_rows())
         for r, p in enumerate(self.plans):
             counts[p.status] = counts.get(p.status, 0) + 1
             cells = [plan_label(p), p.hyoumoku or "", p.current_name or "", p.new_name or "",
@@ -239,6 +285,11 @@ class RenamePage(Page):
                     it.setBackground(QColor(bg))
                 if c == 4 and p.status in rename.WARN_STATUSES:
                     it.setForeground(QColor(theme.ERROR))
+                if c != 1 or p.record is None:   # 直せるのは標目だけ
+                    it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                elif p.record in edited:
+                    it.setBackground(QColor(theme.NOTE_BG))
+                    it.setToolTip(EDITED_TIP)
                 self.table.setItem(r, c, it)
         n_out = counts[rename.STATUS_RENAME] + counts[rename.STATUS_MERGE]
         n_warn = counts[rename.STATUS_NO_PDF] + counts[rename.STATUS_COLLISION]
@@ -247,6 +298,8 @@ class RenamePage(Page):
             parts.append(f"要確認 {n_warn}件（黄色の行。この行は書き出しません）")
         if counts[rename.STATUS_NOT_IN_TEMPLATE]:
             parts.append(f"対象外 {counts[rename.STATUS_NOT_IN_TEMPLATE]}件（証拠説明書にない号証のPDF）")
+        if edited:
+            parts.append(f"証拠説明書と違う標目 {len(edited)}件（黄色の標目）")
         self.summary.setText(" ／ ".join(parts))
 
     # --- 実行 ---
@@ -259,9 +312,21 @@ class RenamePage(Page):
         super().refresh()
         if hasattr(self, "stale_note"):
             self.stale_note.setVisible(self.is_stale())
+            self.refresh_run_tip()
+
+    def _input_key(self) -> tuple:
+        return (self.folder.path(), self.text.toPlainText(), self._loaded_sig)
+
+    def already_written(self) -> bool:
+        """同じ入力のまま、もう書き出したか（ボタンを何度も押して同じ一式を作らない）。"""
+        return self._written_key is not None and self._written_key == self._input_key()
 
     def can_run(self) -> bool:
-        return any(p.will_output for p in getattr(self, "plans", [])) and not self.is_stale()
+        return (any(p.will_output for p in getattr(self, "plans", [])) and not self.is_stale()
+                and not self.already_written())
+
+    def refresh_run_tip(self) -> None:
+        self.run_button.setToolTip(DONE_TIP if self.already_written() else "")
 
     def _schedule_changed(self) -> bool:
         """読み込んだ証拠説明書が、その後で保存し直されたか。"""
@@ -288,6 +353,14 @@ class RenamePage(Page):
                 self._loaded_records = parse_pasted(self.text.toPlainText())   # 直した欄の確認はしない
                 self._on_file_changed(self.schedule_file.path())
             return
+        edited = self.edited_rows()
+        if edited:
+            ans = QMessageBox.question(
+                self, self.TITLE,
+                f"表で直した標目が{len(edited)}件あり、証拠説明書の標目と違います。"
+                "提出する証拠説明書も同じに直してください。このまま書き出しますか？")
+            if ans != QMessageBox.StandardButton.Yes:
+                return
         skipped = self.skipped_plans()
         if skipped:
             ans = QMessageBox.question(
@@ -343,6 +416,9 @@ class RenamePage(Page):
         failed = [(p, m) for p, succeeded, m in results if not succeeded]
         if self.evidence is not None and self._from_stamp is not None:
             self.evidence.register_output(out_dir)   # 番号を付け直したら旧版へ移す
+        if ok:
+            self._written_key = self._input_key()
+            self.refresh()
         self.show_result(f"提出用に{len(ok)}件を書き出しました。出力先：{out_dir}", out_dir if ok else None)
         lines = []
         skipped = self.skipped_plans()

@@ -21,18 +21,18 @@ import os
 import threading
 from pathlib import Path
 
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import QEvent, QRect, Qt
 from PyQt6.QtGui import QBrush, QColor, QImage, QPixmap
 from PyQt6.QtWidgets import (
     QAbstractItemView, QComboBox, QDialog, QDialogButtonBox, QHBoxLayout, QHeaderView, QLabel,
-    QListWidget, QListWidgetItem, QMessageBox, QPushButton, QStyledItemDelegate, QTableWidget,
-    QTableWidgetItem, QVBoxLayout,
+    QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit, QPushButton, QStyledItemDelegate,
+    QTableWidget, QTableWidgetItem, QVBoxLayout,
 )
 
 from ...ai import batch, providers
 from ...core import safepath, schedule, schedule_local, split
 from .. import theme
-from ..settings_store import PREVIEW_SHARE_DEFAULT, READ_AI
+from ..settings_store import PREVIEW_SHARE_DEFAULT, READ_AI, TABLE_FONT_MAX, TABLE_FONT_MIN
 from ..preview import PdfPreview
 from ..widgets import GripSplitter, NoteBox, PathPicker, sub_label
 from ..worker import Job
@@ -97,6 +97,47 @@ class FormDelegate(QStyledItemDelegate):
 
     def setModelData(self, editor, model, index):  # noqa: N802
         model.setData(index, editor.currentData())
+
+
+class WideTextDelegate(QStyledItemDelegate):
+    """文字の欄は、欄より広い入力欄で書く（折り返して全体が見える。Enter で決定、Esc でやめる）。"""
+
+    MIN_W, LINES = 320, 4
+
+    def createEditor(self, parent, option, index):  # noqa: N802
+        ed = QPlainTextEdit(parent)
+        ed.setTabChangesFocus(True)
+        ed.setFrameShape(QPlainTextEdit.Shape.Box)
+        ed.installEventFilter(self)
+        return ed
+
+    def setEditorData(self, editor, index):  # noqa: N802
+        editor.setPlainText(index.data() or "")
+        editor.moveCursor(editor.textCursor().MoveOperation.End)
+
+    def setModelData(self, editor, model, index):  # noqa: N802
+        model.setData(index, " ".join(editor.toPlainText().split()))   # 改行は入れない（Excelの1つの欄）
+
+    def updateEditorGeometry(self, editor, option, index):  # noqa: N802
+        r = QRect(option.rect)
+        lh = editor.fontMetrics().lineSpacing()
+        r.setWidth(max(r.width(), self.MIN_W))
+        r.setHeight(max(r.height(), lh * self.LINES + 12))
+        vp = editor.parentWidget().rect()   # 表の外にはみ出さない
+        if r.right() > vp.right():
+            r.moveRight(vp.right())
+        if r.bottom() > vp.bottom():
+            r.moveBottom(vp.bottom())
+        r.moveLeft(max(r.left(), 0))
+        r.moveTop(max(r.top(), 0))
+        editor.setGeometry(r)
+
+    def eventFilter(self, obj, ev):  # noqa: N802
+        if ev.type() == QEvent.Type.KeyPress and ev.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self.commitData.emit(obj)
+            self.closeEditor.emit(obj, QStyledItemDelegate.EndEditHint.NoHint)
+            return True
+        return super().eventFilter(obj, ev)
 
 
 class SendConfirmDialog(QDialog):
@@ -175,6 +216,7 @@ class SchedulePage(Page):
         self.settings = self.context.get("settings")
         self.keys = self.context.get("keys")
         self._dirty = False
+        self._written_once = False
         self._loading = False
         self._loaded_folder = ""
         self._cancel = threading.Event()
@@ -190,6 +232,11 @@ class SchedulePage(Page):
         self.body.addWidget(self.stale_note)
 
         ai_row = QHBoxLayout()
+        self.read_button = QPushButton("PDF読取")
+        self.read_button.setToolTip("選んだ行の1ページ目を読み取り、空の欄と黄色のままの欄に入れます（手で入れた欄は変えません）。"
+                                    "選んでいなければ、標目が空の行をすべて読み取ります。")
+        self.read_button.clicked.connect(self._read)
+        ai_row.addWidget(self.read_button)
         self.dest_label = sub_label()
         ai_row.addWidget(self.dest_label, 1)
         self.merge_button = QPushButton("枝番をまとめる")
@@ -200,11 +247,14 @@ class SchedulePage(Page):
         self.split_button.setToolTip(SPLIT_TIP)
         self.split_button.clicked.connect(self._split_selected)
         ai_row.addWidget(self.split_button)
-        self.read_button = QPushButton("PDF読取")
-        self.read_button.setToolTip("選んだ行の1ページ目を読み取り、空の欄を埋めます（入力した欄は変えません）。"
-                                    "選んでいなければ、標目が空の行をすべて読み取ります。")
-        self.read_button.clicked.connect(self._read)
-        ai_row.addWidget(self.read_button)
+        self.zoom_out_button = QPushButton("文字 −")
+        self.zoom_out_button.setToolTip("表の文字を小さくします（Ctrl＋マウスのホイールでも変えられます）。")
+        self.zoom_out_button.clicked.connect(lambda: self.zoom_table(-1))
+        ai_row.addWidget(self.zoom_out_button)
+        self.zoom_in_button = QPushButton("文字 ＋")
+        self.zoom_in_button.setToolTip("表の文字を大きくします（Ctrl＋マウスのホイールでも変えられます）。")
+        self.zoom_in_button.clicked.connect(lambda: self.zoom_table(1))
+        ai_row.addWidget(self.zoom_in_button)
         self.preview_button = QPushButton("プレビューを隠す")
         self.preview_button.setToolTip("表の右に、選んだ行のPDFを表示します。")
         self.preview_button.clicked.connect(self._toggle_preview)
@@ -221,9 +271,19 @@ class SchedulePage(Page):
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setWordWrap(True)
         hh = self.table.horizontalHeader()
-        for i, w in enumerate((80, 170, 80, 95, 130, 240, 110, 110)):
+        self._col_widths = (80, 170, 80, 95, 130, 240, 110, 110)
+        for i, w in enumerate(self._col_widths):
             self.table.setColumnWidth(i, w)
         self.table.setItemDelegateForColumn(COL["form"], FormDelegate(self.table))
+        self._wide = WideTextDelegate(self.table)
+        for k in ("title", "date", "author", "purpose", "remark"):
+            self.table.setItemDelegateForColumn(COL[k], self._wide)
+        self.table.viewport().installEventFilter(self)   # Ctrl＋ホイールで文字の大きさ
+        base_pt = self.table.font().pointSize()
+        self._base_pt = base_pt if base_pt > 0 else theme.FONT_POINT_SIZE
+        saved = self.settings.table_font_pt if self.settings is not None else 0
+        if saved:
+            self.set_table_font(saved)
         self.table.horizontalHeaderItem(COL["form"]).setToolTip(FORM_TIP)
         hh.setSectionResizeMode(COL["purpose"], QHeaderView.ResizeMode.Stretch)
         hh.setMinimumSectionSize(60)
@@ -247,6 +307,36 @@ class SchedulePage(Page):
             "作成年月日は「2024年3月15日」のように入れると、書き出すときに「R6.3.15」の形にします。"
             "裁判所名・事件番号などの見出しは、書き出したExcelで入力してください。"))
         self.refresh_destination()
+
+    # --- 表の文字の大きさ ---
+    def table_font_pt(self) -> int:
+        return self.table.font().pointSize() or self._base_pt
+
+    def set_table_font(self, pt: int) -> None:
+        pt = max(TABLE_FONT_MIN, min(int(pt), TABLE_FONT_MAX))
+        f = self.table.font()
+        f.setPointSize(pt)
+        self.table.setFont(f)
+        ratio = pt / self._base_pt   # 列の幅も文字に合わせて広げる（立証趣旨は残りの幅いっぱい）
+        for i, w in enumerate(self._col_widths):
+            if i != COL["purpose"]:
+                self.table.setColumnWidth(i, round(w * ratio))
+        self.table.resizeRowsToContents()
+        if hasattr(self, "zoom_in_button"):
+            self.zoom_in_button.setEnabled(pt < TABLE_FONT_MAX)
+            self.zoom_out_button.setEnabled(pt > TABLE_FONT_MIN)
+
+    def zoom_table(self, step: int) -> None:
+        self.set_table_font(self.table_font_pt() + step)
+        if self.settings is not None:
+            self.settings.table_font_pt = self.table_font_pt()
+
+    def eventFilter(self, obj, ev):  # noqa: N802
+        if (obj is self.table.viewport() and ev.type() == QEvent.Type.Wheel
+                and ev.modifiers() & Qt.KeyboardModifier.ControlModifier):
+            self.zoom_table(1 if ev.angleDelta().y() > 0 else -1)
+            return True
+        return super().eventFilter(obj, ev)
 
     # --- 送り先の表示 ---
     def refresh_destination(self) -> None:
@@ -335,6 +425,7 @@ class SchedulePage(Page):
             self._loading = False
         self._loaded_folder = folder
         self._dirty = False
+        self._written_once = False
         self._from_stamp = None
         if folder and not items:
             self.show_error("このフォルダにはPDFがありません。")
@@ -602,7 +693,7 @@ class SchedulePage(Page):
             self._insert_row(at, merged, guess, parts, guess_tip=DIFFER_TIP, entry_id=first_id)
         finally:
             self._loading = False
-        self._dirty = True
+        self._mark_dirty()
         self.table.selectRow(at)
         msg = f"{merged.evidence_number} の1行にまとめました（ファイル名変換では、PDFを1つに結合します）。"
         if differ:
@@ -634,7 +725,7 @@ class SchedulePage(Page):
                                      entry_id=id_of.get(self._key(it.path)))
         finally:
             self._loading = False
-        self._dirty = True
+        self._mark_dirty()
         msg = "まとめる前の行に戻しました。"
         if copied:
             msg += " まとめた後に入れた中身は各行に写し、黄色にしました。確かめてください。"
@@ -681,7 +772,9 @@ class SchedulePage(Page):
     def _on_item_changed(self, item) -> None:
         if self._loading:
             return
-        self._dirty = True
+        self._mark_dirty()
+        if item is not None:
+            self.table.resizeRowToContents(item.row())
         if not self._filling and item is not None and item.data(ROLE_GUESS):
             self._unmark_guess(item)   # 人が直した（確かめた）欄は色を消す
         if item is not None and item.column() == COL["form"]:
@@ -767,6 +860,8 @@ class SchedulePage(Page):
             self._update_ai_button()
             self.follow_stamp()
             self.refresh_stale()
+            self.run_button.setToolTip("書き出しました。表を直すと、もう一度書き出せます。"
+                                       if self.already_written() else "")
 
     def _read(self) -> None:
         """「PDF読取」。設定の読み取り方（既定はOCR）で読む。"""
@@ -974,9 +1069,19 @@ class SchedulePage(Page):
             item.setToolTip(note)
 
     # --- 書き出し ---
+    def _mark_dirty(self) -> None:
+        was = self.already_written()
+        self._dirty = True
+        if was:
+            self.refresh()   # 直したので、もう一度書き出せる
+
+    def already_written(self) -> bool:
+        """書き出した後、表を直していないか（ボタンを何度も押して同じものを作らない）。"""
+        return getattr(self, "_written_once", False) and not self._dirty
+
     def can_run(self) -> bool:
         return (hasattr(self, "table") and self.table.rowCount() > 0 and bool(self._loaded_folder)
-                and not self.is_stale())
+                and not self.is_stale() and not self.already_written())
 
     def refresh_stale(self) -> None:
         if hasattr(self, "stale_note"):
@@ -1034,6 +1139,8 @@ class SchedulePage(Page):
 
     def _written(self, dest) -> None:
         self._dirty = False
+        self._written_once = True   # 表を直すまで、同じ中身をもう一度書き出さない
+        self.refresh()
         if self.evidence is not None and self._from_stamp is not None:
             self.evidence.register_output(str(Path(dest).parent))   # 番号を付け直したら旧版へ移す
         self.show_result(f"証拠説明書を書き出しました：{dest}", Path(dest).parent,

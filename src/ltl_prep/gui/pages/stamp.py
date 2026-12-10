@@ -201,8 +201,8 @@ class StampPage(Page):
         self.add_folder_button.clicked.connect(self._add_folder)
         self.add_button = QPushButton("ファイルを追加")
         self.add_button.clicked.connect(self._add_files)
+        top.addWidget(self.add_button)          # よく使う「ファイルを追加」を先に（Opu 2026-12-10）
         top.addWidget(self.add_folder_button)
-        top.addWidget(self.add_button)
         self.count_label = sub_label()
         top.addWidget(self.count_label, 1)
         self.body.addLayout(top)
@@ -243,7 +243,16 @@ class StampPage(Page):
                       (self.remove_button, self._remove)):
             b.clicked.connect(fn)
             buttons.addWidget(b)
-        buttons.addSpacing(10)
+        # 分割・墨消しは別の画面へ寄り道する機能。線で区切り、薄い青で、あることが分かるようにする
+        line = QFrame()
+        line.setFrameShape(QFrame.Shape.HLine)
+        line.setObjectName("detourLine")
+        line.setStyleSheet(f"color: {theme.BORDER};")
+        buttons.addSpacing(6)
+        buttons.addWidget(line)
+        buttons.addSpacing(6)
+        for b in (self.split_button, self.redact_button):
+            b.setProperty("role", "detour")
         self.split_button.clicked.connect(lambda: self._detour("split"))
         self.redact_button.clicked.connect(lambda: self._detour("redact"))
         buttons.addWidget(self.split_button)

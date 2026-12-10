@@ -551,23 +551,46 @@ def _is_noise(t: str) -> bool:
                 or _MAIL_HEAD_RE.match(t))
 
 
+# 挨拶・本文の文（「ご利用ありがとうございました」など）は、大きくても標目にしない
+_SENTENCE_RE = re.compile(r"(ありがとう|ました|ます|です|ください|下さい|でした|ません)[。.!！]*$|。")
+
+
+def _near_title_word(c: str) -> str:
+    """1文字だけ読み違えた標目の言葉（「領収害」→「領収書」）。3文字以上の言葉で、長さが同じときだけ。"""
+    for w in TITLE_WORDS:
+        if len(w) >= 3 and len(c) == len(w) and sum(a != b for a, b in zip(c, w)) == 1:
+            return w
+    return ""
+
+
 def guess_title(lines: list[Line]) -> tuple[str, bool]:
+    """標目を選ぶ。上の方の大きい文字を重く見る（いちばん大きい行を優先。Opu 2026-12-10：タクシーの領収書で
+    「ご利用ありがとうございました」を選んでいた）。標目の言葉を含む行は、そうでない行より優先する。"""
     lines = [ln for ln in lines if ln.page == 0]
     sizes = sorted(ln.size for ln in lines if ln.size > 0)
     body = sizes[len(sizes) // 2] if sizes else 0.0
-    best, best_score, best_sure = "", 0.0, False
+    cands = []
     for ln in lines:
         if ln.y0 > TITLE_ZONE:
             continue
         c = _compact(ln.text)
-        if not 2 <= len(c) <= TITLE_MAX_CHARS or _is_noise(ln.text) or _ORG_RE.search(c):
+        if (not 2 <= len(c) <= TITLE_MAX_CHARS or _is_noise(ln.text) or _ORG_RE.search(c)
+                or _SENTENCE_RE.search(c)):
             continue
+        cands.append((ln, c))
+    top = max((ln.size for ln, _c in cands), default=0.0)
+    best, best_score, best_sure = "", 0.0, False
+    for ln, c in cands:
         word = next((w for w in TITLE_WORDS if w in c), "")
+        near = "" if word else _near_title_word(c)
         big = body > 0 and ln.size >= body * TITLE_SIZE_RATIO
+        largest = body > 0 and ln.size > body * 1.1 and ln.size >= top * 0.95   # この中でいちばん大きい
         centered = abs((ln.x0 + ln.x1) / 2 - 0.5) < 0.15
-        score = (2.0 if word else 0.0) + (1.5 if big else 0.0) + (0.5 if centered else 0.0) - ln.y0
-        if (word or big) and score > best_score:
-            best, best_score, best_sure = c, score, bool(word and (big or centered))
+        score = ((2.0 if word else 1.5 if near else 0.0) + (1.5 if big else 0.0) + (1.0 if largest else 0.0)
+                 + (0.5 if centered else 0.0) - ln.y0)
+        if (word or near or big or largest) and score > best_score:
+            best = near if near and (big or largest) else c
+            best_score, best_sure = score, bool(word and (big or centered))
     return best, best_sure
 
 
