@@ -18,9 +18,11 @@ APP = "LTL-Evidence-Prep"
 READ_OCR, READ_AI = "ocr", "ai"
 READ_MODES = (READ_OCR, READ_AI)
 
-# 証拠説明書の画面で、PDFプレビューが占める幅の割合（%）。既定は広め（PDFを大きく見せる）
-PREVIEW_SHARE_DEFAULT = 45
+# 証拠説明書の画面で、PDFプレビューが占める幅の割合（%）。表（入力欄）を広めにとる（Opu 2026-12-10）
+PREVIEW_SHARE_DEFAULT = 38
 PREVIEW_SHARE_MIN, PREVIEW_SHARE_MAX = 20, 80
+# 証拠説明書の表の文字の大きさ（pt）。拡大して入力しやすくする
+TABLE_FONT_MIN, TABLE_FONT_MAX = 9, 24
 
 
 class AppSettings:
@@ -90,6 +92,19 @@ class AppSettings:
     def preview_share(self, value: int) -> None:
         # 境界のドラッグ中に何度も呼ばれるので、ここではディスクへの書き出しを急がない（QSettings が後でまとめて書く）
         self.q.setValue("schedule/preview_share", max(PREVIEW_SHARE_MIN, min(int(value), PREVIEW_SHARE_MAX)))
+
+    # --- 証拠説明書の表の文字の大きさ（pt）。0 は既定 ---
+    @property
+    def table_font_pt(self) -> int:
+        try:
+            v = int(self.q.value("schedule/table_font_pt", 0))
+        except (TypeError, ValueError):
+            return 0
+        return v if TABLE_FONT_MIN <= v <= TABLE_FONT_MAX else 0
+
+    @table_font_pt.setter
+    def table_font_pt(self, value: int) -> None:
+        self.q.setValue("schedule/table_font_pt", max(TABLE_FONT_MIN, min(int(value), TABLE_FONT_MAX)))
 
     # --- 送り先 ---
     @property

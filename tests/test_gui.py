@@ -1466,11 +1466,12 @@ def test_schedule_preview_is_wide_and_remembered(app, win, tmp_path):
 
 
 def test_preview_share_setting_is_checked(win):
+    from ltl_prep.gui.settings_store import PREVIEW_SHARE_DEFAULT
     s = win.settings
     s.q.setValue("schedule/preview_share", "abc")
-    assert s.preview_share == 45
+    assert s.preview_share == PREVIEW_SHARE_DEFAULT
     s.q.setValue("schedule/preview_share", 99)
-    assert s.preview_share == 45
+    assert s.preview_share == PREVIEW_SHARE_DEFAULT
     s.preview_share = 5
     assert s.preview_share == 20
 
@@ -1799,3 +1800,79 @@ def test_busy_locks_page_inputs_but_keeps_cancel(app, win, tmp_path):
     assert page.cancel_button.isEnabled()
     page.set_busy(False)
     assert page.folder.button.isEnabled()
+
+
+# --- 使ってみての直し（2026-12-10） ------------------------------------------------
+
+def test_rename_title_can_be_edited_in_table(app, win, tmp_path, _no_modal_dialogs):
+    """表の標目を直すと、ファイル名も変わる。証拠説明書と違う標目は黄色にし、書き出す前に知らせる。"""
+    import openpyxl
+    from PyQt6.QtCore import Qt
+    d = _rename_folder(tmp_path)
+    page = win.pages["rename"]
+    page.folder.set_path(str(d))
+    xlsx = tmp_path / "説明書.xlsx"
+    wb = openpyxl.Workbook()
+    wb.active.append(["号証", "標目"])
+    wb.active.append(["甲2", "領収書"])
+    wb.save(xlsx)
+    page.schedule_file.set_path(str(xlsx))
+    it = page.table.item(0, 1)
+    assert it.flags() & Qt.ItemFlag.ItemIsEditable
+    assert not page.table.item(0, 2).flags() & Qt.ItemFlag.ItemIsEditable
+    it.setText("領収書（敷金）")
+    for _ in range(5):
+        app.processEvents()
+    assert page.text.toPlainText() == "甲2\t領収書（敷金）"
+    assert page.table.item(0, 3).text() == "甲002 領収書（敷金）.pdf"
+    assert page.edited_rows() == [0] and "証拠説明書と違う標目 1件" in page.summary.text()
+    page.run_button.click()
+    _wait_idle(app, win.runner)
+    assert any("証拠説明書の標目と違います" in m for m in _no_modal_dialogs)
+    assert page.last_output()
+
+
+def test_rename_cannot_export_twice_with_same_input(app, win, tmp_path):
+    d = _rename_folder(tmp_path)
+    page = win.pages["rename"]
+    page.folder.set_path(str(d))
+    page.text.setPlainText("甲2\t領収書")
+    page._timer.stop()
+    page.refresh_preview()
+    page.run_button.click()
+    _wait_idle(app, win.runner)
+    assert page.last_output() and not page.run_button.isEnabled()
+    page.text.setPlainText("甲2\t領収証")
+    page._timer.stop()
+    page.refresh_preview()
+    assert page.run_button.isEnabled()
+
+
+def test_schedule_cannot_export_twice_until_edited(app, win, tmp_path):
+    page = win.pages["schedule"]
+    page.accept_input(str(_numbered_folder(tmp_path, ("甲001.pdf",))))
+    page.set_cell(0, "title", "契約書")
+    page.run_button.click()
+    _wait_idle(app, win.runner)
+    assert page.last_output() and not page.run_button.isEnabled()
+    page.set_cell(0, "title", "売買契約書")
+    assert page.run_button.isEnabled()
+
+
+def test_schedule_table_zoom_and_wide_editor(app, win, tmp_path):
+    from ltl_prep.gui.pages.schedule import COL, WideTextDelegate
+    page = win.pages["schedule"]
+    page.accept_input(str(_numbered_folder(tmp_path, ("甲001.pdf",))))
+    pt = page.table_font_pt()
+    page.zoom_in_button.click()
+    assert page.table_font_pt() == pt + 1 and win.settings.table_font_pt == pt + 1
+    assert isinstance(page.table.itemDelegateForColumn(COL["purpose"]), WideTextDelegate)
+    row = page.body.itemAt(page.body.indexOf(page.stale_note) + 1).layout()
+    assert row.itemAt(0).widget() is page.read_button      # PDF読取は左端
+
+
+def test_stamp_add_file_comes_first_and_detour_buttons_stand_out(win):
+    page = win.pages["stamp"]
+    top = page.body.itemAt(0).layout()
+    assert top.itemAt(0).widget() is page.add_button
+    assert page.split_button.property("role") == "detour" and page.redact_button.property("role") == "detour"

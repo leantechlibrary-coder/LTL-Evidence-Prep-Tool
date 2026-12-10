@@ -42,6 +42,7 @@ class Plan:
     current_name: str | None
     new_name: str | None
     source_paths: list[str] | None = None  # 結合時の元ファイル群（枝番順）
+    record: int | None = None              # もとになった records の位置（対象外の行は None）
 
     @property
     def will_rename(self) -> bool:
@@ -118,115 +119,120 @@ def build_plan(folder: str, records: list[tuple[str, str]]) -> list[Plan]:
     new_name_owner: dict[str, str] = {}
     plans: list[Plan] = []
 
-    for num_cell, hyoumoku in records:
-        parsed = parse_cell(num_cell)
-        if parsed is None:
-            continue
-
-        # ---- 範囲表記（結合） ----
-        if isinstance(parsed, KoshoRange):
-            kr = parsed
-            rkey = (kr.seibetsu, kr.kigou, kr.number, kr.lo, kr.hi)
-            if rkey in seen_record_keys:
-                plans.append(Plan(STATUS_COLLISION, None, hyoumoku, None,
-                                  f"{kr.seibetsu}{kr.kigou}{kr.number:03d}-{kr.lo}~", None))
-                continue
-            seen_record_keys.add(rkey)
-
-            if kr.too_wide:
-                plans.append(Plan(STATUS_NO_PDF, None, hyoumoku, None,
-                                  f"{kr.seibetsu}{kr.kigou}{kr.number:03d}-{kr.lo}~{kr.hi or ''}"
-                                  "（枝番の範囲が広すぎるか逆順です。確かめてください）", None))
+    for rec_i, (num_cell, hyoumoku) in enumerate(records):
+        first = len(plans)
+        try:
+            parsed = parse_cell(num_cell)
+            if parsed is None:
                 continue
 
-            if kr.open_ended:
-                # 開いた表記＝lo以降の存在分をすべて束ねる（飛び番フォールバックの出口）
-                ordered = _collect_open_branches(pdf_map, kr)
-                missing: list[int] = []
-                open_out = True
-            else:
-                # 閉じた範囲＝lo..hi が全部そろって初めて結合（欠けは結合しない）
-                ordered, missing = [], []
-                for key in kr.branch_keys():
-                    if key in pdf_map:
-                        ordered.append(key)
-                    else:
-                        missing.append(key[3])
-                open_out = False
+            # ---- 範囲表記（結合） ----
+            if isinstance(parsed, KoshoRange):
+                kr = parsed
+                rkey = (kr.seibetsu, kr.kigou, kr.number, kr.lo, kr.hi)
+                if rkey in seen_record_keys:
+                    plans.append(Plan(STATUS_COLLISION, None, hyoumoku, None,
+                                      f"{kr.seibetsu}{kr.kigou}{kr.number:03d}-{kr.lo}~", None))
+                    continue
+                seen_record_keys.add(rkey)
 
-            label = (f"{kr.seibetsu}{kr.kigou}{kr.number:03d}-{kr.lo}~"
-                     + ("" if kr.hi is None else str(kr.hi)))
+                if kr.too_wide:
+                    plans.append(Plan(STATUS_NO_PDF, None, hyoumoku, None,
+                                      f"{kr.seibetsu}{kr.kigou}{kr.number:03d}-{kr.lo}~{kr.hi or ''}"
+                                      "（枝番の範囲が広すぎるか逆順です。確かめてください）", None))
+                    continue
 
-            if not ordered or missing:
-                # 束が空 or 一部欠落 → 警告。結合しない（証拠の取りこぼし防止）。
-                shown = ",".join(map(str, missing[:10])) + (f" ほか{len(missing) - 10}件" if len(missing) > 10 else "")
-                note = label if not missing else f"{label}（欠番: {shown}）"
-                plans.append(Plan(STATUS_NO_PDF, None, hyoumoku, None, note, None))
-                continue
+                if kr.open_ended:
+                    # 開いた表記＝lo以降の存在分をすべて束ねる（飛び番フォールバックの出口）
+                    ordered = _collect_open_branches(pdf_map, kr)
+                    missing: list[int] = []
+                    open_out = True
+                else:
+                    # 閉じた範囲＝lo..hi が全部そろって初めて結合（欠けは結合しない）
+                    ordered, missing = [], []
+                    for key in kr.branch_keys():
+                        if key in pdf_map:
+                            ordered.append(key)
+                        else:
+                            missing.append(key[3])
+                    open_out = False
 
-            dups = [k for k in ordered if k in dup_map]
-            if dups:
-                # 同じ号証のPDFが2つ以上ある枝番がある → どれを束ねるか決めない
-                for k in dups:
+                label = (f"{kr.seibetsu}{kr.kigou}{kr.number:03d}-{kr.lo}~"
+                         + ("" if kr.hi is None else str(kr.hi)))
+
+                if not ordered or missing:
+                    # 束が空 or 一部欠落 → 警告。結合しない（証拠の取りこぼし防止）。
+                    shown = ",".join(map(str, missing[:10])) + (f" ほか{len(missing) - 10}件" if len(missing) > 10 else "")
+                    note = label if not missing else f"{label}（欠番: {shown}）"
+                    plans.append(Plan(STATUS_NO_PDF, None, hyoumoku, None, note, None))
+                    continue
+
+                dups = [k for k in ordered if k in dup_map]
+                if dups:
+                    # 同じ号証のPDFが2つ以上ある枝番がある → どれを束ねるか決めない
+                    for k in dups:
+                        matched_keys.add(k)
+                    names = "、".join(os.path.basename(p) for k in dups for _, p in dup_map[k])
+                    plans.append(Plan(STATUS_COLLISION, None, hyoumoku, None,
+                                      f"{label}（同じ号証のPDFが複数: {names}）", None))
+                    continue
+
+                source_paths = [pdf_map[k][1] for k in ordered]
+                for k in ordered:
                     matched_keys.add(k)
-                names = "、".join(os.path.basename(p) for k in dups for _, p in dup_map[k])
-                plans.append(Plan(STATUS_COLLISION, None, hyoumoku, None,
-                                  f"{label}（同じ号証のPDFが複数: {names}）", None))
+                hi_out = ordered[-1][3] if open_out else kr.hi
+                new_name = build_range_filename(
+                    kr.seibetsu, kr.kigou, kr.number, kr.lo, hi_out, hyoumoku,
+                    open_ended=open_out,
+                )
+                current_name = "、".join(os.path.basename(p) for p in source_paths)
+
+                lower = new_name.lower()
+                if lower in new_name_owner:
+                    plans.append(Plan(STATUS_COLLISION, None, hyoumoku, None, current_name, new_name))
+                    continue
+                new_name_owner[lower] = source_paths[0]
+
+                plans.append(Plan(STATUS_MERGE, None, hyoumoku, None, current_name,
+                                  new_name, source_paths=source_paths))
                 continue
 
-            source_paths = [pdf_map[k][1] for k in ordered]
-            for k in ordered:
-                matched_keys.add(k)
-            hi_out = ordered[-1][3] if open_out else kr.hi
-            new_name = build_range_filename(
-                kr.seibetsu, kr.kigou, kr.number, kr.lo, hi_out, hyoumoku,
-                open_ended=open_out,
-            )
-            current_name = "、".join(os.path.basename(p) for p in source_paths)
+            # ---- 単独号証（リネーム） ----
+            kosho = parsed
+            key = kosho.key()
+            if key in seen_record_keys:
+                plans.append(Plan(STATUS_COLLISION, kosho, hyoumoku, None, None, None))
+                continue
+            seen_record_keys.add(key)
+
+            if key in dup_map:
+                # 同じ号証と読めるPDFが2つ以上 → どれを使うか黙って決めない（要確認）
+                matched_keys.add(key)
+                names = "、".join(os.path.basename(p) for _, p in dup_map[key])
+                plans.append(Plan(STATUS_COLLISION, kosho, hyoumoku, None,
+                                  f"同じ号証のPDFが複数: {names}", None))
+                continue
+
+            entry = pdf_map.get(key)
+            if entry is None:
+                plans.append(Plan(STATUS_NO_PDF, kosho, hyoumoku, None, None, None))
+                continue
+
+            _, path = entry
+            matched_keys.add(key)
+            current_name = os.path.basename(path)
+            new_name = build_filename(kosho, hyoumoku)
 
             lower = new_name.lower()
-            if lower in new_name_owner:
-                plans.append(Plan(STATUS_COLLISION, None, hyoumoku, None, current_name, new_name))
+            if lower in new_name_owner and new_name_owner[lower] != path:
+                plans.append(Plan(STATUS_COLLISION, kosho, hyoumoku, path, current_name, new_name))
                 continue
-            new_name_owner[lower] = source_paths[0]
+            new_name_owner[lower] = path
 
-            plans.append(Plan(STATUS_MERGE, None, hyoumoku, None, current_name,
-                              new_name, source_paths=source_paths))
-            continue
-
-        # ---- 単独号証（リネーム） ----
-        kosho = parsed
-        key = kosho.key()
-        if key in seen_record_keys:
-            plans.append(Plan(STATUS_COLLISION, kosho, hyoumoku, None, None, None))
-            continue
-        seen_record_keys.add(key)
-
-        if key in dup_map:
-            # 同じ号証と読めるPDFが2つ以上 → どれを使うか黙って決めない（要確認）
-            matched_keys.add(key)
-            names = "、".join(os.path.basename(p) for _, p in dup_map[key])
-            plans.append(Plan(STATUS_COLLISION, kosho, hyoumoku, None,
-                              f"同じ号証のPDFが複数: {names}", None))
-            continue
-
-        entry = pdf_map.get(key)
-        if entry is None:
-            plans.append(Plan(STATUS_NO_PDF, kosho, hyoumoku, None, None, None))
-            continue
-
-        _, path = entry
-        matched_keys.add(key)
-        current_name = os.path.basename(path)
-        new_name = build_filename(kosho, hyoumoku)
-
-        lower = new_name.lower()
-        if lower in new_name_owner and new_name_owner[lower] != path:
-            plans.append(Plan(STATUS_COLLISION, kosho, hyoumoku, path, current_name, new_name))
-            continue
-        new_name_owner[lower] = path
-
-        plans.append(Plan(STATUS_RENAME, kosho, hyoumoku, path, current_name, new_name))
+            plans.append(Plan(STATUS_RENAME, kosho, hyoumoku, path, current_name, new_name))
+        finally:
+            for p in plans[first:]:
+                p.record = rec_i   # 画面で標目を直したとき、どの行の標目かを知るため
 
     # テンプレに無いPDF = 対象外（結合に消費された枝番は matched 済みなので出ない）
     # 号証の順に並べる（フォルダの読み取り順に左右されないように）

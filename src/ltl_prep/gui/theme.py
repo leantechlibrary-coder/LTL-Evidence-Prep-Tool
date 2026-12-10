@@ -19,6 +19,9 @@ PRIMARY_TEXT = "#FFFFFF"
 SELECTED_ROW = "#E3F2FD"  # 選択行
 NAV_SELECTED = "#2196F3"  # 選択中の項目（ナビ等）
 NAV_SELECTED_TEXT = "#FFFFFF"
+DETOUR_BG = "#E8F1FB"     # 証拠一覧の「分割する」「墨消しする」（ほかのボタンと見分ける薄い青）
+DETOUR_BORDER = "#90CAF9"
+DETOUR_HOVER = "#D2E6F8"
 NOTE_BG = "#FFF9C4"       # 注意書き
 NOTE_BORDER = "#FBC02D"
 ERROR = "#C62828"         # エラー
@@ -57,6 +60,7 @@ def stylesheet() -> str:
     objectName / プロパティで役割を指定する:
       QPushButton#primary   実行ボタン・結果欄の「進む」ボタン（緑）
       QPushButton#primary[quiet="true"]  結果が出ている間の実行ボタン（通常の見た目）
+      QPushButton[role="detour"]  証拠一覧から別の画面へ寄り道するボタン（薄い青）
       QLabel#pageTitle      画面の見出し
       QLabel[role="sub"]    補足文字
       QLabel[role="error"]  エラー文
@@ -149,6 +153,18 @@ QPushButton:hover {{
 QPushButton:disabled {{
     color: {DISABLED_TEXT};
     background: {BG};
+}}
+QPushButton[role="detour"] {{
+    background: {DETOUR_BG};
+    border: 1px solid {DETOUR_BORDER};
+}}
+QPushButton[role="detour"]:hover {{
+    background: {DETOUR_HOVER};
+}}
+QPushButton[role="detour"]:disabled {{
+    color: {DISABLED_TEXT};
+    background: {BG};
+    border: 1px solid {BORDER};
 }}
 QPushButton#primary {{
     background: {PRIMARY};
