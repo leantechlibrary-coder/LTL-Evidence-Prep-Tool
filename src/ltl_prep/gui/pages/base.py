@@ -64,6 +64,8 @@ class Page(QWidget):
         self._busy = False
         self._locked_inputs: list[QWidget] = []
 
+        # 部品は、置き場所（レイアウト）に入れてから表示・非表示を決める。親のない部品を表示すると
+        # Qt はそれを独立した小さな窓として出してしまう（起動時に窓が重なって見えた原因。2026-12-11）
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
@@ -85,8 +87,8 @@ class Page(QWidget):
         self.title_label.setObjectName("pageTitle")
         lay.addWidget(self.title_label)
         self.lead_label = sub_label(self.LEAD)
-        self.lead_label.setVisible(bool(self.LEAD))
         lay.addWidget(self.lead_label)
+        self.lead_label.setVisible(bool(self.LEAD))
 
         self.body = QVBoxLayout()
         self.body.setSpacing(10)
@@ -113,10 +115,10 @@ class Page(QWidget):
         self.open_button.clicked.connect(self._open_output)
         self.next_button = primary_button(f"{self.NEXT_LABEL}  →" if self.NEXT_LABEL else "")
         self.next_button.clicked.connect(self._forward)
-        self.next_button.setVisible(bool(self.NEXT_LABEL))
         rp.addWidget(self.result_label, 1)
         rp.addWidget(self.open_button)
         rp.addWidget(self.next_button)
+        self.next_button.setVisible(bool(self.NEXT_LABEL))
         self.result_panel.hide()
         bottom.addWidget(self.result_panel)
 
@@ -137,12 +139,12 @@ class Page(QWidget):
         fl.addStretch(0)
         self.back_button = QPushButton(self.BACK_LABEL or "戻る")
         self.back_button.clicked.connect(self.on_back)
-        self.back_button.setVisible(bool(self.BACK_LABEL))
         fl.addWidget(self.back_button)
+        self.back_button.setVisible(bool(self.BACK_LABEL))
         self.run_button = primary_button(self.RUN_LABEL or "実行")
         self.run_button.clicked.connect(self._on_run_clicked)
-        self.run_button.setVisible(bool(self.RUN_LABEL))
         fl.addWidget(self.run_button)
+        self.run_button.setVisible(bool(self.RUN_LABEL))
         outer.addWidget(footer)
         footer.setVisible(bool(self.RUN_LABEL))
 

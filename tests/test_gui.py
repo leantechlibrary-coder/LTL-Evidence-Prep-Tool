@@ -292,6 +292,39 @@ def test_startup_makes_no_network_connection(app, monkeypatch, tmp_path):
     assert calls == []
 
 
+def test_startup_opens_no_stray_windows(app, tmp_path):
+    """メイン画面を作る間に、ほかの窓を出さない。
+
+    親のない部品を表示すると Qt は独立した小さな窓として出す。各画面の共通の枠でボタンや説明文を
+    置き場所に入れる前に表示していたため、起動時に小さな窓が十数個重なって出ては消えていた（2026-12-11）。
+    """
+    from PyQt6.QtCore import QEvent, QObject
+    from PyQt6.QtWidgets import QWidget
+    from ltl_prep.gui.main_window import MainWindow
+
+    shown = []
+
+    class Spy(QObject):
+        def eventFilter(self, obj, ev):  # noqa: N802
+            if ev.type() == QEvent.Type.Show and isinstance(obj, QWidget) and obj.isWindow():
+                shown.append(type(obj).__name__)
+            return False
+
+    spy = Spy()
+    app.installEventFilter(spy)
+    try:
+        settings, keys = _isolated(tmp_path)
+        w = MainWindow(settings=settings, keys=keys, store=_no_store())
+        app.processEvents()
+    finally:
+        app.removeEventFilter(spy)
+    try:
+        assert shown == []
+    finally:
+        w.close()
+        w.deleteLater()
+
+
 # --- PDF分割の画面 ---------------------------------------------------------------
 
 def _wait_thumbs(app, grid, timeout=5.0):
