@@ -1,0 +1,30 @@
+name: Strip built files from published releases
+
+# Release を公開したら、付いている EXE・MSIX・zip を外す（ソースだけの Release にする）。
+# ビルドしたファイルは下書きの Release で受け渡すので、公開するときに外し忘れても誰でも落とせる状態にならない。
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  strip:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write   # Release に付いたファイルを消す
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_ID: ${{ github.event.release.id }}
+    steps:
+      - name: Remove built files
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?per_page=100" \
+            --jq '.[] | select(.name | test("\\.(msix|msixbundle|zip|exe)$"; "i")) | "\(.id) \(.name)"' |
+          while read -r id name; do
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$id"
+            echo "外しました: $name"
+          done
