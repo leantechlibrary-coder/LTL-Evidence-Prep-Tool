@@ -14,3 +14,6 @@ packaging/*.pfx
 
 # OCRのモデル（tools/fetch_ocr_models.py で取得。リポジトリには入れない）
 src/ltl_prep/models/
+
+# 販促物（X 用の紹介動画と作り直し用スクリプト。リポジトリには入れない）
+promo/
