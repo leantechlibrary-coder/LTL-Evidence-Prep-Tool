@@ -44,8 +44,10 @@ pwsh -File packaging\build.ps1
 
 ## GitHub でビルドする
 
-PR・main への push で、Windows 上のテスト → ビルドが動く。
-成果物は実行結果ページの「Artifacts」→ `ltl-prep-windows`（30日保存）。
+PR・main への push で、Windows 上のテスト → ビルドが動く（確認だけで、ファイルは残さない）。
+成果物はリリースの下書きにだけ付く（下書きは書き込み権限のある人にしか見えない）。
+Actions の Artifacts には残さない。公開リポジトリの Artifacts は GitHub にログインした人なら誰でも
+落とせるため（下書きを作るときの受け渡しに数分だけ使い、すぐ消す）。
 
 - `ltl-prep-<版>.msix`：Store 提出用（未署名）
 - `ltl-prep-<版>-win-x64.zip`：exe 一式
@@ -57,6 +59,8 @@ PC にリポジトリがないときは、GitHub の画面の **Actions → wind
 その main のコミットにタグを打ち、同じ下書きを作る（タグがアプリの版と違う・main 以外・既にある、なら止まる）。
 GitHub の「Draft a new release」からタグを作る方法は使わない（自動の下書きとぶつかる）。
 Store に出す版には必ずタグを打つ（「このソフトについて」のソースへのリンク先になる）。
+下書きを公開すると、`strip-release-files.yml` が .msix・.zip を外す（公開した Release に付くのはソースと
+第三者ライセンス一覧だけ）。
 
 ## Store に出す前に置き換えるもの
 

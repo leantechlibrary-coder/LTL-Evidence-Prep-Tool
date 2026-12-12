@@ -1,8 +1,10 @@
 # Windows でのテスト → exe 化（PyInstaller）→ MSIX 化
 #   - test : Windows 上で全テストを動かす（資格情報マネージャー・パス・フォントなど Windows 固有の部分も）
 #   - build: packaging/build.ps1（依存はロックどおり、exe の中身の検査と起動の確認を含む）
-# 成果物（.msix・exe一式の zip・このビルドで作った第三者ライセンス一覧）は、実行結果ページの
-# 「Artifacts」から入手できる。v で始まるタグを push すると、成果物を添付したリリースの下書きを作る。
+# 成果物（.msix・exe一式の zip・このビルドで作った第三者ライセンス一覧）は、リリースの「下書き」にだけ付ける
+# （下書きは書き込み権限のある人にしか見えない）。v で始まるタグを push すると、その下書きを作る。
+# Actions の Artifacts は、公開リポジトリだと GitHub にログインした人なら誰でも落とせるので、
+# release ジョブへの受け渡しに数分だけ使ってすぐ消す。PR・push のビルドは確認だけで、何も残さない。
 # PC にリポジトリがなくても、GitHub の画面の Actions → windows-build → Run workflow で、main を選び
 # release_tag に「v<版>」を入れて実行すると、テストとビルドが通ったあとにタグを打ち、同じ下書きを作る。
 #
@@ -61,6 +63,8 @@ jobs:
     needs: test
     runs-on: windows-latest
     timeout-minutes: 40
+    outputs:
+      artifact_id: ${{ steps.handoff.outputs.artifact-id }}
     env:
       # secrets はステップの if で直接参照できないため、有無だけを環境変数にする
       HAS_SIGNING_CERT: ${{ secrets.LTL_PFX_BASE64 != '' }}
@@ -95,7 +99,11 @@ jobs:
         if: always()
         run: Remove-Item packaging\test-cert.pfx -ErrorAction SilentlyContinue
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+      # release ジョブへの受け渡し用（下書きを作るときだけ）。1日で消える設定にし、release ジョブがすぐ消す
+      - name: Hand off to the release job
+        id: handoff
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: ltl-prep-windows
           path: |
@@ -103,7 +111,7 @@ jobs:
             packaging/out/*.zip
             src/ltl_prep/licenses/THIRDPARTY_LICENSES.txt
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 1
 
   release:
     # タグ push 時、または画面から release_tag を指定して実行したとき：
@@ -112,9 +120,11 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: write   # タグと下書きを作る
+      actions: write    # 受け渡しに使った Artifact を消す
     env:
       GH_TOKEN: ${{ github.token }}
+      ARTIFACT_ID: ${{ needs.build.outputs.artifact_id }}
       # 入力はシェルに直接埋め込まず、環境変数で渡す
       TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name }}
     steps:
@@ -150,3 +160,7 @@ jobs:
         run: |
           gh release create "$TAG" $(find out -type f) \
             --repo "$GITHUB_REPOSITORY" --draft --generate-notes --title "LTL 書証準備ツール $TAG"
+
+      - name: Delete the handoff artifact
+        if: always() && env.ARTIFACT_ID != ''
+        run: gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID"
