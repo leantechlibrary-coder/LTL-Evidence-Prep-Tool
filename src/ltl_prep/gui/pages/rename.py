@@ -387,7 +387,7 @@ class RenamePage(Page):
         self.start_job(Job(rename.execute, list(self.plans), self.folder.path(), strip), self._done)
 
     def ask_extras(self, extras: list[tuple[str, list[str]]]) -> bool | None:
-        """見えにくい中身を持つPDFを知らせる。戻り値: True＝作成者などの情報を消す、False＝そのまま、None＝やめる。"""
+        """見えにくい中身を持つPDFを知らせる。戻り値: True＝作成者などの情報とJavaScript・自動の動作を消す、False＝そのまま、None＝やめる。"""
         lines = [f"・{name}：{'・'.join(kinds)}" for name, kinds in extras[:MAX_ERRORS_SHOWN]]
         if len(extras) > MAX_ERRORS_SHOWN:
             lines.append(f"…ほか{len(extras) - MAX_ERRORS_SHOWN}件")
@@ -396,8 +396,8 @@ class RenamePage(Page):
         box.setIcon(QMessageBox.Icon.Warning)
         box.setText("次のPDFは、画面では見えにくい中身を持っています。そのまま裁判所と相手方に渡ります。\n\n"
                     + "\n".join(lines)
-                    + "\n\n「作成者などの情報を消す」を選ぶと、作成者・タイトルなどの情報だけを消して書き出します"
-                      "（注釈・添付ファイルは証拠の一部なので消しません。必要なら元のPDFを直してください）。")
+                    + "\n\n「作成者などの情報を消す」を選ぶと、作成者・タイトルなどの情報と、JavaScript・自動の動作を消して"
+                      "書き出します（注釈・添付ファイルは証拠の一部なので消しません。必要なら元のPDFを直してください）。")
         strip_b = box.addButton("作成者などの情報を消す", QMessageBox.ButtonRole.AcceptRole)
         keep_b = box.addButton("そのまま書き出す", QMessageBox.ButtonRole.AcceptRole)
         box.addButton("やめる", QMessageBox.ButtonRole.RejectRole)
