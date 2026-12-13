@@ -300,6 +300,118 @@ def test_pdf_extras_and_strip_metadata(tmp_path):
         assert out.embfile_count() == 1 and out[0].first_annot is not None
 
 
+def _make_pdf_with_scripts(path, indirect_names=False):
+    """JavaScript・自動の動作を、あちこちに仕込んだPDF（注釈・リンク・入力欄・添付も持つ）。"""
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.add_text_annot((50, 50), "メモ")
+    page.insert_link({"kind": pymupdf.LINK_URI, "from": pymupdf.Rect(50, 100, 150, 120),
+                      "uri": "https://example.com/"})
+    page.insert_link({"kind": pymupdf.LINK_URI, "from": pymupdf.Rect(50, 140, 150, 160),
+                      "uri": "https://example.com/launch"})
+    w = pymupdf.Widget()
+    w.field_type = pymupdf.PDF_WIDGET_TYPE_TEXT
+    w.field_name = "f1"
+    w.rect = pymupdf.Rect(200, 50, 300, 70)
+    w.field_value = "x"
+    widget_xref = page.add_widget(w).xref
+    doc.embfile_add("a.txt", b"x")
+    cat = doc.pdf_catalog()
+    js = doc.get_new_xref()
+    doc.update_object(js, "<</S/JavaScript/JS(app.alert(1))>>")
+    doc.xref_set_key(cat, "OpenAction", f"{js} 0 R")
+    if indirect_names:
+        names = doc.get_new_xref()
+        doc.update_object(names, "<</JavaScript <</Names [(a) <</S/JavaScript/JS(app.alert(2))>>]>>>>")
+        doc.xref_set_key(cat, "Names", f"{names} 0 R")
+    else:
+        doc.xref_set_key(cat, "Names", "<</JavaScript <</Names [(a) <</S/JavaScript/JS(app.alert(2))>>]>>>>")
+    doc.xref_set_key(page.xref, "AA", "<</O <</S/JavaScript/JS(app.alert(3))>>>>")
+    doc.xref_set_key(widget_xref, "AA", "<</K <</S/JavaScript/JS(app.alert(4))>>>>")
+    launch = [a[0] for a in page.annot_xrefs()
+              if a[1] == pymupdf.PDF_ANNOT_LINK and "/launch" in doc.xref_object(a[0], compressed=True)]
+    assert len(launch) == 1
+    doc.xref_set_key(launch[0], "A", "<</S/Launch/F(calc.exe)>>")
+    annot_count = len(page.annot_xrefs())
+    doc.save(str(path))
+    doc.close()
+    return annot_count
+
+
+def _script_marks(doc):
+    """PDFの中に残っている、JavaScript・自動の動作の印。"""
+    marks = []
+    for x in range(1, doc.xref_length()):
+        try:
+            obj = doc.xref_object(x, compressed=True)
+        except Exception:  # noqa: BLE001
+            continue
+        marks += [m for m in ("/JavaScript", "/Launch", "/AA", "/OpenAction") if m in obj]
+    return marks
+
+
+@pytest.mark.parametrize("indirect_names", [False, True])
+def test_strip_removes_scripts_but_keeps_annots_and_attachments(tmp_path, indirect_names):
+    """「作成者などの情報を消す」で、JavaScript・自動の動作も消す。注釈・リンク・入力欄・添付は残す。"""
+    src_dir = tmp_path / "src"; src_dir.mkdir()
+    path = str(src_dir / "甲001.pdf")
+    annot_count = _make_pdf_with_scripts(path, indirect_names)
+    assert rename.pdf_extras(path) == ["添付ファイル", "注釈", "JavaScript・自動の動作"]
+    plans = rename.build_plan(str(src_dir), [("甲1", "契約書")])
+    results, out_dir = rename.execute(plans, str(src_dir), strip_metadata=True)
+    assert results[0][1]
+    out_path = os.path.join(out_dir, "甲001 契約書.pdf")
+    assert rename.pdf_extras(out_path) == ["添付ファイル", "注釈"]
+    with pymupdf.open(out_path) as out:
+        assert _script_marks(out) == []
+        page = out[0]
+        assert len(page.annot_xrefs()) == annot_count
+        assert page.first_annot is not None and out.embfile_count() == 1
+        assert any(lk.get("uri") == "https://example.com/" for lk in page.get_links())
+        assert [wd.field_name for wd in page.widgets()] == ["f1"]
+    with pymupdf.open(path) as src:   # 元ファイルは変えない
+        assert _script_marks(src)
+
+
+def test_keep_leaves_scripts_as_is(tmp_path):
+    """「そのまま書き出す」では何も消さない。"""
+    src_dir = tmp_path / "src"; src_dir.mkdir()
+    _make_pdf_with_scripts(src_dir / "甲001.pdf")
+    plans = rename.build_plan(str(src_dir), [("甲1", "契約書")])
+    results, out_dir = rename.execute(plans, str(src_dir), strip_metadata=False)
+    assert results[0][1]
+    assert "JavaScript・自動の動作" in rename.pdf_extras(os.path.join(out_dir, "甲001 契約書.pdf"))
+
+
+def test_harmless_open_action_and_links_are_not_flagged(tmp_path):
+    """開いたときにページへ移動するだけの設定や、普通のリンクは JavaScript・自動の動作として扱わない。"""
+    for i, open_action in enumerate(["[{page} 0 R /Fit]", "<</S/GoTo/D[{page} 0 R /Fit]>>"]):
+        doc = pymupdf.open()
+        page = doc.new_page()
+        page.insert_link({"kind": pymupdf.LINK_URI, "from": pymupdf.Rect(50, 100, 150, 120),
+                          "uri": "https://example.com/"})
+        page.insert_link({"kind": pymupdf.LINK_GOTO, "from": pymupdf.Rect(50, 140, 150, 160), "page": 0})
+        doc.xref_set_key(doc.pdf_catalog(), "OpenAction", open_action.format(page=page.xref))
+        path = str(tmp_path / f"a{i}.pdf")
+        doc.save(path)
+        doc.close()
+        assert "JavaScript・自動の動作" not in rename.pdf_extras(path)
+
+
+def test_merge_with_strip_removes_scripts(branch_dir):
+    """枝番束を結合するときも、「作成者などの情報を消す」なら JavaScript・自動の動作を消す。"""
+    for name in ("甲001-1.pdf", "甲001-2.pdf"):
+        os.remove(branch_dir / name)
+        _make_pdf_with_scripts(branch_dir / name)
+    plans = rename.build_plan(str(branch_dir), RI.parse_pasted("甲1-1~2\t診断書\n"))
+    results, out_dir = rename.execute(plans, str(branch_dir), strip_metadata=True)
+    assert results[0][1]
+    with pymupdf.open(os.path.join(out_dir, "甲001-1~2 診断書.pdf")) as out:
+        assert out.page_count == 2
+        assert _script_marks(out) == []
+        assert all(pg.first_annot is not None for pg in out)
+
+
 @pytest.mark.parametrize("cell", ["甲1-1~2", "甲００１－１～２", "甲第１号証の１～２", "甲001ｰ1〜2", "甲001‐1∼2"])
 def test_branch_bundle_full_width_marks(branch_dir, cell):
     """全角の数字・ハイフン・「～」で書いた範囲も、手引の半角「甲001-1~2」として結合する。"""
