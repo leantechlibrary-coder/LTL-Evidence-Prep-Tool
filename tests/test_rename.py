@@ -339,7 +339,8 @@ def _make_pdf_with_scripts(path, indirect_names=False):
     return annot_count
 
 
-_SCRIPT_MARK = re.compile(r"/(?:JavaScript|Launch|AA|OpenAction)(?![A-Za-z0-9#+_.-])")
+# 値が null のキーは、PDFでは書いていないのと同じ。
+_SCRIPT_MARK = re.compile(r"/(?:JavaScript|Launch|AA|OpenAction)(?![A-Za-z0-9#+_.-])(?!\s*null\b)")
 
 
 def _script_marks(doc):

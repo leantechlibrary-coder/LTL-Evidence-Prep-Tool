@@ -259,6 +259,7 @@ _META_KEYS = ("author", "title", "subject", "keywords", "creator")
 _RISKY_ACTION = re.compile(r"/S\s*/(?:JavaScript|Launch)\b")
 _GOTO_ACTION = re.compile(r"/S\s*/GoTo\b")
 _REF = re.compile(r"(\d+)\s+\d+\s+R\b")
+_NAMES_JS = re.compile(r"/JavaScript(?!\s*null\b)")
 
 
 def _resolved(doc, typ: str, val: str) -> str:
@@ -291,10 +292,14 @@ def _active_content(doc) -> list[tuple[int, str]]:
         except Exception:  # noqa: BLE001 — 辞書でないもの・壊れたものは飛ばす
             continue
         for key in keys:
+            if key not in ("AA", "JavaScript", "A", "Next") and not (key == "OpenAction" and xref == cat):
+                continue
+            typ, val = doc.xref_get_key(xref, key)
+            if typ == "null":   # 消したあと（null は書いていないのと同じ）
+                continue
             if key in ("AA", "JavaScript"):
                 found.append((xref, key))
-            elif key in ("A", "Next") or (key == "OpenAction" and xref == cat):
-                typ, val = doc.xref_get_key(xref, key)
+            else:
                 text = _resolved(doc, typ, val)
                 if key == "OpenAction":
                     if typ == "array" or (_GOTO_ACTION.search(text) and "/Next" not in text):
@@ -303,13 +308,14 @@ def _active_content(doc) -> list[tuple[int, str]]:
                 elif _RISKY_ACTION.search(text):
                     found.append((xref, key))
     typ, val = doc.xref_get_key(cat, "Names")
-    if typ == "dict" and "/JavaScript" in val:
+    if typ == "dict" and _NAMES_JS.search(val):
         found.append((cat, "Names/JavaScript"))
     return found
 
 
 def _remove_active_content(doc) -> None:
-    """JavaScript・自動の動作を消す（キーを外すだけ。使われなくなった中身は保存時に捨てる）。"""
+    """JavaScript・自動の動作を消す（キーの値を null にする。PDFでは書いていないのと同じ扱い。
+    使われなくなった中身は保存時に捨てる）。"""
     for xref, key in _active_content(doc):
         doc.xref_set_key(xref, key, "null")
 
