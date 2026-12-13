@@ -52,6 +52,16 @@ def is_allowed_url(url: str) -> bool:
     return False
 
 
+def is_loopback_url(url: str) -> bool:
+    """このPCの中のAI（Ollama・LM Studio）あての宛先か。許可済みのうち http のものがこれに当たる。"""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return False
+    return (is_allowed_url(url) and parts.scheme == "http"
+            and (parts.hostname or "").lower() in _LOOPBACK_HOSTS)
+
+
 def is_remote_session() -> bool:
     """リモートデスクトップで接続しているか（Windows の GetSystemMetrics(SM_REMOTESESSION)）。
 

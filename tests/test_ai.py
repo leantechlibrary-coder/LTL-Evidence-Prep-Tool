@@ -309,6 +309,111 @@ def test_http_roundtrip_lmstudio_port():
         srv.server_close()
 
 
+# ---- このPCの中のAIあてはプロキシを通さない（2026-12-13 のセキュリティ確認）----
+
+import socket  # noqa: E402
+import urllib.request  # noqa: E402
+
+_PROXY_ENV = ("HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy",
+              "NO_PROXY", "no_proxy", "REQUEST_METHOD")
+
+
+@pytest.fixture
+def fake_proxy():
+    """届いた接続を数えるだけの偽のプロキシ。届いたら読んで閉じる。"""
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(5)
+    srv.settimeout(0.2)
+    hits = []
+    stop = threading.Event()
+
+    def run():
+        while not stop.is_set():
+            try:
+                c, _ = srv.accept()
+            except OSError:
+                continue
+            with c:
+                c.settimeout(1)
+                try:
+                    hits.append(c.recv(4096))
+                except OSError:
+                    hits.append(b"")
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    yield f"http://127.0.0.1:{srv.getsockname()[1]}", hits
+    stop.set()
+    t.join(2)
+    srv.close()
+
+
+def _clear_proxy_env(monkeypatch):
+    for k in _PROXY_ENV:
+        monkeypatch.delenv(k, raising=False)
+
+
+def _use_windows_style_proxy(monkeypatch, proxy):
+    """Windows の「プロキシサーバーを使う」設定と同じ形（getproxies がレジストリから返す値）にする。
+    「ローカル アドレスにはプロキシを使わない」（<local>）は 127.0.0.1 のような点のある名前には効かない。"""
+    _clear_proxy_env(monkeypatch)
+    monkeypatch.setattr(urllib.request, "getproxies", lambda: {"http": proxy, "https": proxy})
+    monkeypatch.setattr(urllib.request, "proxy_bypass", lambda host: False)
+
+
+@pytest.mark.parametrize("url", [endpoints.OLLAMA_BASE + "/api/chat", endpoints.LMSTUDIO_BASE + "/v1/chat/completions",
+                                 "http://localhost:11434/api/tags"])
+def test_loopback_urls(url):
+    assert endpoints.is_loopback_url(url)
+
+
+@pytest.mark.parametrize("url", ["https://api.anthropic.com/v1/messages", "http://127.0.0.1:8080/",
+                                 "http://192.168.0.2:11434/", "https://127.0.0.1:11434/"])
+def test_not_loopback_urls(url):
+    assert not endpoints.is_loopback_url(url)
+
+
+def test_local_ai_ignores_proxy_env(local_server, fake_proxy, monkeypatch):
+    proxy, hits = fake_proxy
+    _clear_proxy_env(monkeypatch)
+    for k in ("HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.setenv(k, proxy)
+    assert http.send_json(local_server + "/ok", {"image": "証拠"}, {}, 5.0) == {"echo": {"image": "証拠"}}
+    assert hits == []
+
+
+def test_local_ai_ignores_windows_proxy_setting(local_server, fake_proxy, monkeypatch):
+    proxy, hits = fake_proxy
+    _use_windows_style_proxy(monkeypatch, proxy)
+    assert http.send_json(local_server + "/ok", {"image": "証拠"}, {}, 5.0) == {"echo": {"image": "証拠"}}
+    assert hits == []
+
+
+def test_proxy_test_setup_would_catch_the_leak(fake_proxy, monkeypatch):
+    """確かめ方そのものの確認：プロキシ設定を読む opener なら、偽のプロキシに届く。"""
+    proxy, hits = fake_proxy
+    _use_windows_style_proxy(monkeypatch, proxy)
+    req = urllib.request.Request(endpoints.OLLAMA_BASE + "/api/chat", data=b"{}", method="POST")
+    with pytest.raises(Exception):  # noqa: B017 — 偽のプロキシは返事をしない
+        http._opener().open(req, timeout=3)
+    for _ in range(20):
+        if hits:
+            break
+        threading.Event().wait(0.1)
+    assert hits and hits[0].startswith(b"POST http://127.0.0.1:11434/api/chat")
+
+
+def test_cloud_still_follows_system_proxy(monkeypatch):
+    """クラウドのAIあては、会社のネットワークなどのためにPCのプロキシ設定に従う（中身は TLS）。"""
+    _use_windows_style_proxy(monkeypatch, "http://proxy.example:8080")
+    opener = http._opener(direct=False)
+    proxies = [h.proxies for h in opener.handlers if isinstance(h, urllib.request.ProxyHandler)]
+    assert proxies == [{"http": "http://proxy.example:8080", "https": "http://proxy.example:8080"}]
+    # 空の ProxyHandler は何も扱わないので opener に入らず、既定の（設定を読む）ProxyHandler も入らない
+    direct = http._opener(direct=True)
+    assert not [h for h in direct.handlers if isinstance(h, urllib.request.ProxyHandler)]
+
+
 # ---- 返答の形を固定する・AIに道具を渡さない ----
 
 from ltl_prep.core.schedule import EXTRACTION_SCHEMA  # noqa: E402
@@ -402,7 +507,7 @@ def test_real_http_error_body_reaches_message(monkeypatch):
         def open(self, req, timeout):
             raise urllib.error.HTTPError(req.full_url, 400, "Bad", {},
                                          io.BytesIO(b'{"message":"outputConfig.textFormat: extraneous key"}'))
-    monkeypatch.setattr(http, "_opener", lambda: Opener())
+    monkeypatch.setattr(http, "_opener", lambda *a, **k: Opener())
     with pytest.raises(http.BadRequestError) as e:
         http.send_json("https://api.anthropic.com/v1/messages", {}, {}, 5)
     assert "extraneous key" in str(e.value)
