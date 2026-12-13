@@ -2,6 +2,7 @@
 移植元 LTL-Evidence-Filename-Tool の tests/test_rename_mcp.py から、MCP を通さない形に移したもの。"""
 import csv
 import os
+import re
 import zipfile
 
 import pymupdf
@@ -315,7 +316,6 @@ def _make_pdf_with_scripts(path, indirect_names=False):
     w.rect = pymupdf.Rect(200, 50, 300, 70)
     w.field_value = "x"
     widget_xref = page.add_widget(w).xref
-    doc.embfile_add("a.txt", b"x")
     cat = doc.pdf_catalog()
     js = doc.get_new_xref()
     doc.update_object(js, "<</S/JavaScript/JS(app.alert(1))>>")
@@ -326,6 +326,7 @@ def _make_pdf_with_scripts(path, indirect_names=False):
         doc.xref_set_key(cat, "Names", f"{names} 0 R")
     else:
         doc.xref_set_key(cat, "Names", "<</JavaScript <</Names [(a) <</S/JavaScript/JS(app.alert(2))>>]>>>>")
+    doc.embfile_add("a.txt", b"x")   # /Names を作ったあとに足す（/Names の中に一緒に入る）
     doc.xref_set_key(page.xref, "AA", "<</O <</S/JavaScript/JS(app.alert(3))>>>>")
     doc.xref_set_key(widget_xref, "AA", "<</K <</S/JavaScript/JS(app.alert(4))>>>>")
     launch = [a[0] for a in page.annot_xrefs()
@@ -338,15 +339,19 @@ def _make_pdf_with_scripts(path, indirect_names=False):
     return annot_count
 
 
+_SCRIPT_MARK = re.compile(r"/(?:JavaScript|Launch|AA|OpenAction)(?![A-Za-z0-9#+_.-])")
+
+
 def _script_marks(doc):
-    """PDFの中に残っている、JavaScript・自動の動作の印。"""
+    """PDFの中に残っている、JavaScript・自動の動作の印（見つかったオブジェクトの番号と中身の頭）。"""
     marks = []
     for x in range(1, doc.xref_length()):
         try:
             obj = doc.xref_object(x, compressed=True)
         except Exception:  # noqa: BLE001
             continue
-        marks += [m for m in ("/JavaScript", "/Launch", "/AA", "/OpenAction") if m in obj]
+        if _SCRIPT_MARK.search(obj):
+            marks.append(f"{x}: {obj[:200]}")
     return marks
 
 
