@@ -3,6 +3,10 @@
 - 宛先は endpoints.is_allowed_url を通ったものだけ。
 - 証明書の検証は常に有効（Windows では OS の証明書ストアを使う）。無効にする設定は作らない。
 - リダイレクトには従わない（許可外の宛先へ連れていかれないように）。
+- このPCの中のAI（Ollama・LM Studio）あては、PCのプロキシ設定（環境変数・Windows の設定）を使わず
+  直接つなぐ。プロキシを通すと、証拠の画像やOCRの文字が暗号化されないままプロキシへ送られるため
+  （2026-12-13 のセキュリティ確認）。クラウドのAIあては、これまでどおりPCのプロキシ設定に従う
+  （会社のネットワークなどでプロキシを通らないと外に出られないことがあるため。中身は TLS で守られる）。
 - 返答の大きさに上限を設ける。
 - 例外メッセージに APIキーを含めない。
 """
@@ -90,9 +94,14 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         raise ProviderError("通信先から別の宛先へ転送されたため中止しました。")
 
 
-def _opener():
+def _opener(direct: bool = False):
+    """通信に使う opener。direct なら、PCのプロキシ設定を一切使わない（このPCの中のAIあて）。"""
     ctx = ssl.create_default_context()
-    return urllib.request.build_opener(urllib.request.HTTPSHandler(context=ctx), _NoRedirect())
+    handlers = [urllib.request.HTTPSHandler(context=ctx), _NoRedirect()]
+    if direct:
+        # 空の ProxyHandler を渡すと、build_opener は既定の（PCの設定を読む）ProxyHandler を入れない
+        handlers.append(urllib.request.ProxyHandler({}))
+    return urllib.request.build_opener(*handlers)
 
 
 def _status_error(status: int, detail: str = "") -> ProviderError:
@@ -145,7 +154,7 @@ def send_json(url: str, payload: dict | None, headers: dict, timeout: float, met
         req.add_header(k, v)
     try:
         deadline = time.monotonic() + timeout
-        with _opener().open(req, timeout=timeout) as resp:
+        with _opener(direct=endpoints.is_loopback_url(url)).open(req, timeout=timeout) as resp:
             body = _read_until(resp, deadline)
     except urllib.error.HTTPError as e:
         try:
