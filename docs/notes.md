@@ -598,3 +598,11 @@ Opu が実際に使って出した7点を直した。
 
 - 今日 main に入った2つの直し（PR 52：このPCの中のAIあての通信をプロキシに通さない、PR 53：「作成者などの情報を消す」で JavaScript・自動の動作も消す）を Store に出すため、版を 2.2.2 に上げた（Opu 依頼）。2.2.1 は Store に出した版なので同じ番号は出せない。直しだけなので3桁目を上げる。PR 51（.claude/settings.json）はアプリに関係しない。
 - タグ v2.2.2 は、2.2.1 と同じく Actions の windows-build を main・release_tag=v2.2.2 で実行して打ち、MSIX と exe 一式の zip を下書きリリースに付ける。リリースの公開と Store への提出は Opu が行う。
+
+## 2026-12-19（AGENTS.md等を追加）
+
+- Opuさんの方針（LTLの全リポジトリにそろえる、黙って足して報告）で、スキル ltl-repo-agent-setup のひな形を入れた。アプリの動きは変えていない。
+- AGENTS.md を新設し、CLAUDE.md の前提・方針（堅牢性の決まり）を言葉を変えずに移した。CLAUDE.md は `@AGENTS.md` と記録ルールだけにした。
+- .claude/settings.json: 今の `enableWorkflows` は残し、permissions を足した（main への push・マージ・消すと戻せない git 操作を止め、uv のテスト・check.sh・commit・下書きPRを許可）。
+- scripts/check.sh: `uv run --frozen pytest -q -rs`。CI（windows-build の test ジョブ）のテストの行を check.sh に置き換えた。ジョブ名 test はそのままなので、main のブランチ保護の必須チェックに使える。
+- CI は main・feature/** への push と PR で動くので、このブランチは feature/agent-guards にした。
