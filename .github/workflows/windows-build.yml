@@ -55,9 +55,10 @@ jobs:
       - name: Fetch OCR models
         run: uv run --frozen python tools/fetch_ocr_models.py
 
-      # -rs: スキップされたテストがあれば理由を表示する
-      - name: Run tests
-        run: uv run --frozen pytest -q -rs
+      # 手元と同じチェック（中身は uv run --frozen pytest -q -rs。-rs でスキップの理由も出す）
+      - name: Run tests (scripts/check.sh)
+        shell: bash
+        run: bash scripts/check.sh
 
   build:
     needs: test
