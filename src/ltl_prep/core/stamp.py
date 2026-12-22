@@ -34,6 +34,7 @@ import pymupdf  # PyMuPDF
 
 from ltl_prep.core import pagebox, safepath
 from ltl_prep.core.kosho import normalize_alnum, parse_kosho
+from ltl_prep.core.pdf_open import open_checked
 
 
 # ---------------------------------------------------------------------------
@@ -433,11 +434,7 @@ def _flatten_first_page(doc) -> None:
 
 
 def _stamped_bytes(src, stamp_text, font_size, font_color, rotate, do_print, flatten) -> bytes:
-    with pymupdf.open(src) as doc:
-        if doc.needs_pass or doc.is_encrypted:
-            raise ValueError("パスワードで保護されたPDFのため処理できません。")
-        if doc.page_count == 0:
-            raise ValueError("ページがないPDFです。")
+    with open_checked(src) as doc:
         if rotate:
             for pg in doc:
                 pg.set_rotation((pg.rotation + rotate) % 360)

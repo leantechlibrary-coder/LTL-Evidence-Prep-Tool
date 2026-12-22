@@ -18,7 +18,7 @@ from pathlib import Path
 import pymupdf
 
 from ltl_prep.core import pagebox, safepath
-
+from ltl_prep.core.pdf_open import existing_file, open_checked, open_or_explain
 
 
 @dataclass(frozen=True)
@@ -62,14 +62,10 @@ def split_pdf(src: str, split_starts, work_dir: str | None = None) -> SplitResul
     パスワード付きPDF・ページのないPDFは ValueError。途中で失敗した場合は例外を投げる
     （それまでに書いたファイルは出力フォルダに残るが、元PDFには触れていない）。
     """
-    src_p = Path(src).resolve()
-    if not src_p.is_file():
-        raise ValueError(f"ファイルが見つかりません: {src_p}")
+    src_p = existing_file(src)
     stem = safepath.sanitize_component(src_p.stem) or "分割"
 
-    with pymupdf.open(str(src_p)) as doc:
-        if doc.needs_pass or doc.is_encrypted:
-            raise ValueError("パスワードで保護されたPDFのため処理できません。")
+    with open_checked(src_p) as doc:
         ranges = compute_ranges(doc.page_count, split_starts)
 
         if work_dir:
@@ -106,32 +102,12 @@ MAX_THUMB_WIDTH = 600   # 縮小画像の幅の上限（画素）。画面側の
 MAX_PREVIEW_WIDTH = 1200   # 1ページだけ描くプレビューの上限（高解像度の画面で拡大して読むため）
 
 
-def _open_checked(src_p: Path):
-    doc = pymupdf.open(str(src_p))
-    if doc.needs_pass or doc.is_encrypted:
-        doc.close()
-        raise ValueError("パスワードで保護されたPDFのため処理できません。")
-    if doc.page_count < 1:
-        doc.close()
-        raise ValueError("ページがないPDFです。")
-    return doc
-
-
 def inspect_pdf(src: str) -> list[tuple[float, float]]:
     """各ページの幅と高さ（ポイント）を返す。読めないPDFは ValueError。
 
     画面で縮小画像を描く前に、ページ数と縦横比を知るために使う。
     """
-    src_p = Path(src).resolve()
-    if not src_p.is_file():
-        raise ValueError(f"ファイルが見つかりません: {src_p}")
-    try:
-        doc = _open_checked(src_p)
-    except ValueError:
-        raise   # パスワード付き・0ページ（文面はそのまま出す）
-    except Exception as exc:  # PyMuPDF の読み込み失敗
-        raise ValueError(f"PDFとして読み込めませんでした: {src_p.name}") from exc
-    with doc:
+    with open_or_explain(existing_file(src)) as doc:
         return [(p.rect.width, p.rect.height) for p in doc]
 
 
@@ -142,16 +118,7 @@ def render_page(src: str, index: int, width: int) -> tuple[int, int, int, int, b
     index は0始まり。範囲外・読めないPDFは ValueError。
     """
     width = max(16, min(int(width), MAX_PREVIEW_WIDTH))
-    src_p = Path(src).resolve()
-    if not src_p.is_file():
-        raise ValueError(f"ファイルが見つかりません: {src_p}")
-    try:
-        doc = _open_checked(src_p)
-    except ValueError:
-        raise
-    except Exception as exc:  # PyMuPDF の読み込み失敗
-        raise ValueError(f"PDFとして読み込めませんでした: {src_p.name}") from exc
-    with doc:
+    with open_or_explain(existing_file(src)) as doc:
         if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index < doc.page_count:
             raise ValueError(f"ページの範囲外です: {index!r}（全{doc.page_count}ページ）")
         page = doc[index]
@@ -167,8 +134,7 @@ def iter_thumbnails(src: str, width: int, should_stop=lambda: False):
     should_stop() が True を返したら途中でやめる（別のPDFを選び直したときなど）。
     """
     width = max(16, min(int(width), MAX_THUMB_WIDTH))
-    src_p = Path(src).resolve()
-    with _open_checked(src_p) as doc:
+    with open_checked(Path(src).resolve()) as doc:
         for i, page in enumerate(doc):
             if should_stop():
                 return

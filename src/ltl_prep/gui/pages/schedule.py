@@ -31,6 +31,7 @@ from PyQt6.QtWidgets import (
 
 from ...ai import batch, providers
 from ...core import safepath, schedule, schedule_local, split
+from ...core.dates import to_wareki
 from .. import theme
 from ..settings_store import PREVIEW_SHARE_DEFAULT, READ_AI, TABLE_FONT_MAX, TABLE_FONT_MIN
 from ..preview import PdfPreview
@@ -824,7 +825,7 @@ class SchedulePage(Page):
                 path=self.row_path(r),
                 evidence_number=clean(self.cell(r, "evidence_number")),
                 title=clean(self.cell(r, "title")),
-                date=schedule.to_wareki(clean(self.cell(r, "date"))),
+                date=to_wareki(clean(self.cell(r, "date"))),
                 author=clean(self.cell(r, "author")),
                 purpose=clean(self.cell(r, "purpose")),
                 remark=clean(self.cell(r, "remark")),

@@ -27,6 +27,7 @@ from pathlib import Path
 import pymupdf
 
 from ltl_prep.core import pagebox, safepath
+from ltl_prep.core.pdf_open import existing_file, open_or_explain
 
 OUTPUT_SUFFIX = "_墨消し"
 RASTER_DPI = 300          # 墨消ししたページを画像にするときの解像度（裁判所提出に足りる細かさ）
@@ -94,20 +95,6 @@ def normalize_boxes(boxes, page_rects: list[pymupdf.Rect]) -> dict[int, list[pym
     if not by_page:
         raise ValueError("墨消しの範囲がありません。")
     return by_page
-
-
-def _open_checked(src_p: Path) -> pymupdf.Document:
-    try:
-        doc = pymupdf.open(str(src_p))
-    except Exception as exc:  # PyMuPDF の読み込み失敗
-        raise ValueError(f"PDFとして読み込めませんでした: {src_p.name}") from exc
-    if doc.needs_pass or doc.is_encrypted:
-        doc.close()
-        raise ValueError("パスワードで保護されたPDFのため処理できません。")
-    if doc.page_count < 1:
-        doc.close()
-        raise ValueError("ページがないPDFです。")
-    return doc
 
 
 def _raster_page(page: pymupdf.Page, rects: list[pymupdf.Rect]) -> bytes:
@@ -208,12 +195,10 @@ def redact_pdf(src: str, boxes, work_dir: str | None = None) -> RedactResult:
     範囲がおかしい・パスワード付き・読めないPDFは ValueError。
     書き出し前の確認に通らなければ RedactionCheckError（出力フォルダは作らない）。
     """
-    src_p = Path(src).resolve()
-    if not src_p.is_file():
-        raise ValueError(f"ファイルが見つかりません: {src_p}")
+    src_p = existing_file(src)
     stem = safepath.sanitize_component(src_p.stem) or "墨消し"
 
-    with _open_checked(src_p) as doc:
+    with open_or_explain(src_p) as doc:
         page_count = doc.page_count
         by_page = normalize_boxes(list(boxes), [p.rect for p in doc])
         data = build_redacted(doc, by_page)   # doc はメモリ上で書き換わるだけ。元ファイルは保存しない
@@ -240,7 +225,7 @@ MAX_VIEW_WIDTH = 3200   # 画面に出す画像の幅の上限（画素）。拡
 def render_page(src: str, page_no: int, width: int) -> tuple[int, int, int, bytes]:
     """1ページを表示の向きで描く。戻り値: (幅, 高さ, 1行のバイト数, RGBの画素バイト列)。"""
     width = max(16, min(int(width), MAX_VIEW_WIDTH))
-    with _open_checked(Path(src).resolve()) as doc:
+    with open_or_explain(Path(src).resolve()) as doc:
         if not 0 <= page_no < doc.page_count:
             raise ValueError(f"ページがありません: {page_no + 1}")
         page = doc[page_no]

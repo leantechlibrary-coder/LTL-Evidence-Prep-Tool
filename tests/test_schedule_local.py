@@ -5,8 +5,9 @@ from pathlib import Path
 import pymupdf
 import pytest
 
-from ltl_prep.core import ocr
+from ltl_prep.core import dates, ocr, page_lines
 from ltl_prep.core import schedule_local as sl
+from ltl_prep.core.ocr_text import fix_confusions, ocr_text
 
 needs_models = pytest.mark.skipif(not ocr.available(), reason="OCRのモデルがありません")
 
@@ -108,16 +109,16 @@ def test_draft_many_stops():
 
 
 def test_ocr_text_cleanup():
-    assert sl._ocr_text("令和6年1 2月16日") == "令和6年12月16日"
-    assert sl._ocr_text("発行日2 0 2 4 / 3 / 2 2") == "発行日2024/3/22"
-    assert sl._ocr_text("2024/12/2 10:15") == "2024/12/2 10:15"
-    assert sl._ocr_text("鈴木—郎") == "鈴木一郎"
+    assert ocr_text("令和6年1 2月16日") == "令和6年12月16日"
+    assert ocr_text("発行日2 0 2 4 / 3 / 2 2") == "発行日2024/3/22"
+    assert ocr_text("2024/12/2 10:15") == "2024/12/2 10:15"
+    assert ocr_text("鈴木—郎") == "鈴木一郎"
 
 
 def test_join_boxes_on_one_row():
-    out = sl._join_boxes([("青葉クリニック", 437, 309, 517, 323), ("医療法人社団青葉会", 329, 309, 443, 322)])
+    out = page_lines._join_boxes([("青葉クリニック", 437, 309, 517, 323), ("医療法人社団青葉会", 329, 309, 443, 322)])
     assert [o[0] for o in out] == ["医療法人社団青葉会 青葉クリニック"]
-    apart = sl._join_boxes([("左", 72, 100, 90, 112), ("右", 400, 100, 420, 112)])
+    apart = page_lines._join_boxes([("左", 72, 100, 90, 112), ("右", 400, 100, 420, 112)])
     assert len(apart) == 2
 
 
@@ -140,19 +141,19 @@ def test_letter_image_only_by_ocr(tmp_path):
     ("二〇二四年十二月一日", (2024, 12, 1)),
 ])
 def test_kanji_dates(text, want):
-    assert sl._dates_in(text) == [want]
+    assert [(f.y, f.m, f.d) for f in dates.find_dates(text)] == [want]
 
 
 def test_kanji_article_is_not_a_date():
-    assert sl.find_dates("第三十一条") == []
+    assert dates.find_dates("第三十一条") == []
 
 
 def test_invalid_dates_are_dropped():
     import datetime as dt
     today = dt.date(2026, 12, 8)
-    assert sl.find_dates("令和6年2月30日", today) == []          # ない日付
-    assert sl.find_dates("令和元年4月1日", today) == []           # 令和の前
-    assert sl.find_dates("2030年1月1日", today) == []             # 今日より後
+    assert dates.find_dates("令和6年2月30日", today) == []          # ない日付
+    assert dates.find_dates("令和元年4月1日", today) == []           # 令和の前
+    assert dates.find_dates("2030年1月1日", today) == []             # 今日より後
 
 
 def test_month_only_date_becomes_remark():
@@ -243,7 +244,7 @@ def test_paper_remark_can_be_turned_off(tmp_path):
     ("お<ださい", "おください"),
 ])
 def test_fix_confusions(raw, want):
-    assert sl.fix_confusions(raw) == want
+    assert fix_confusions(raw) == want
 
 
 # --- スキャナの文字層・印影（OCR） ----------------------------------------------------
@@ -264,7 +265,7 @@ def _scanner_layer_pdf(path, lines, wrong):
 def test_scanner_layer_is_detected(tmp_path):
     path = _scanner_layer_pdf(tmp_path / "a.pdf", LETTER, {"通知書": "通知害"})
     with pymupdf.open(path) as doc:
-        assert sl.is_scanned_page(doc[0]) and sl._has_scanner_layer(doc[0])
+        assert page_lines.is_scanned_page(doc[0]) and page_lines.has_scanner_layer(doc[0])
 
 
 @needs_models
