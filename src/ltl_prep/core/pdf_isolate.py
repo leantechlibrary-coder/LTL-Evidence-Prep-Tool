@@ -5,7 +5,8 @@ PDFの中では、ページどうしが部品でつながっていることが�
 
   - 画像などの置き場（Resources）を、全ページで1つにまとめているPDF（スキャナや結合ソフトの出力にある）
   - 入力欄の一覧から、ほかのページの入力欄をたどれるPDF
-  - 印やボタンの「○ページ目へ移動」から、ほかのページをたどれるPDF
+  - 印やボタンの「○ページ目へ移動」「表示を切り替える」などから、ほかのページ・注釈をたどれるPDF
+  - 読み上げ用の文書の構造（タグ）や、XFA（入力欄全体の値を持つ、もう1つの書き方）があるPDF
 
 分けたPDFはそのまま相手方と裁判所に渡るので、書き出す前に必ず取り除く。
 """
@@ -27,21 +28,23 @@ class IsolationError(RuntimeError):
 
 def isolated_bytes(part: pymupdf.Document) -> bytes:
     """抜き出したページだけの文書 part を、ほかのページの中身を除いて書き出す（part は中で書き換わる）。"""
-    _cut_other_pages(part)
-    _cut_other_fields(part)
-    plain = part.tobytes(garbage=3, deflate=True)
-    with pymupdf.open(stream=plain, filetype="pdf") as before:
-        n = _count_parts(before)
-        lean = before.tobytes(garbage=3, deflate=True, clean=True)   # 使っていない部品を Resources から外す
-    with pymupdf.open(stream=lean, filetype="pdf") as after:
-        if _count_parts(after) == n:
-            return plain   # 余分な部品がないPDF（ふつうはこちら）は、中身の書き方を変えない
-        with pymupdf.open(stream=plain, filetype="pdf") as before:
+    original = part.tobytes()
+    cut = _cut_other_pages(part) + _cut_other_fields(part)
+    data = part.tobytes(garbage=3, deflate=True)
+    with pymupdf.open(stream=data, filetype="pdf") as doc:
+        n = _count_parts(doc)   # 下の clean は doc 自体も書き換えるので、先に数える
+        lean = doc.tobytes(garbage=3, deflate=True, clean=True)   # 使っていない部品を Resources から外す
+    with pymupdf.open(stream=lean, filetype="pdf") as doc:
+        if _count_parts(doc) != n:   # 余分な部品がないPDF（ふつうはこちら）は、中身の書き方を変えない
+            data, cut = lean, cut + 1
+    if cut:
+        with (pymupdf.open(stream=original, filetype="pdf") as before,
+              pymupdf.open(stream=data, filetype="pdf") as after):
             if not _looks_same(before, after):
                 raise IsolationError(
                     "分けたファイルに、ほかのページの中身が残るおそれがあるため、書き出しを止めました。"
                     "元のPDFを「Microsoft Print to PDF」などで印刷し直したPDFで、もう一度試してください。")
-    return lean
+    return data
 
 
 def _refs(value: str) -> list[int]:
@@ -55,24 +58,45 @@ def _keys(doc, xref: int) -> set[str]:
         return set()
 
 
-def _cut_other_pages(doc) -> None:
-    """ページの並びにないページを空にする（移動先などから参照されて付いてきたもの）。"""
-    pages = {doc.page_xref(i) for i in range(doc.page_count)}
+def _annots(doc, page: int) -> list[int]:
+    """ページに付いている注釈・入力欄。"""
+    typ, value = doc.xref_get_key(doc.page_xref(page), "Annots")
+    return _refs(doc.xref_object(_refs(value)[0]) if typ == "xref" else value)
+
+
+def _cut_other_pages(doc) -> int:
+    """抜き出していないページ・その注釈・読み上げ用の構造を空にする（移動先などから付いてきたもの）。
+    戻り値は空にした数。"""
+    keep = {doc.page_xref(i) for i in range(doc.page_count)}
+    for i in range(doc.page_count):
+        for xref in _annots(doc, i):
+            keep |= {xref, *_refs(doc.xref_get_key(xref, "Popup")[1])}
+    n = 0
     for xref in range(1, doc.xref_length()):
-        if xref in pages or doc.xref_is_stream(xref) or not _keys(doc, xref):
+        if xref in keep or doc.xref_is_stream(xref):
             continue
-        # /Type が書かれていないページもあるので、中身（/Contents が別オブジェクト）でも見分ける
-        if (doc.xref_get_key(xref, "Type")[1] == "/Page"
-                or doc.xref_get_key(xref, "Contents")[0] in ("xref", "array")):
+        if _is_page_part(doc, xref, _keys(doc, xref)):
             doc.update_object(xref, EMPTY)
+            n += 1
+    return n
 
 
-def _cut_other_fields(doc) -> None:
-    """抜き出したページにない入力欄と、その値を取り除く。"""
+def _is_page_part(doc, xref: int, keys: set[str]) -> bool:
+    """ページ・注釈・読み上げ用の構造か。/Type は省けることがあるので、持っているキーでも見分ける。"""
+    kind = doc.xref_get_key(xref, "Type")[1] if "Type" in keys else ""
+    return (kind in ("/Page", "/Annot", "/StructElem", "/StructTreeRoot")
+            or not kind and (
+                {"Subtype", "Rect"} <= keys                      # 注釈
+                or {"S", "P"} <= keys                            # 読み上げ用の構造
+                or ("Contents" in keys and "Subtype" not in keys   # ページ（注釈の /Contents は文面なので除く）
+                    and doc.xref_get_key(xref, "Contents")[0] in ("xref", "array"))))
+
+
+def _cut_other_fields(doc) -> int:
+    """抜き出したページにない入力欄と、その値を取り除く。戻り値は取り除いた数。"""
     kids: dict[int, list[int]] = {}   # 残す入力欄と親 → その下に残すもの。0 はいちばん上の一覧
     for i in range(doc.page_count):
-        for xref in _refs(doc.xref_get_key(doc.page_xref(i), "Annots")[1]):
-            child = xref
+        for child in _annots(doc, i):
             while child:   # 親をたどる
                 parent = next(iter(_refs(doc.xref_get_key(child, "Parent")[1])), 0)
                 seen = parent in kids
@@ -84,6 +108,7 @@ def _cut_other_fields(doc) -> None:
     def write_list(xref: int, key: str, refs: list[int]) -> None:
         doc.xref_set_key(xref, key, "[" + " ".join(f"{r} 0 R" for r in refs) + "]")
 
+    n = 0
     for xref in range(1, doc.xref_length()):
         keys = _keys(doc, xref)
         if xref in kids:
@@ -91,11 +116,14 @@ def _cut_other_fields(doc) -> None:
                 write_list(xref, "Kids", kids[xref])
         elif _is_field(doc, xref, keys):
             doc.update_object(xref, EMPTY)
+            n += 1
     typ, value = doc.xref_get_key(doc.pdf_catalog(), "AcroForm")   # 入力欄の一覧
     if typ != "null":
         form, head = (_refs(value)[0], "") if typ == "xref" else (doc.pdf_catalog(), "AcroForm/")
         write_list(form, head + "Fields", [r for r in kids.get(0, []) if _is_field(doc, r, _keys(doc, r))])
         write_list(form, head + "CO", [])   # 計算の順番（分けた後は意味がない）
+        doc.xref_set_key(form, head + "XFA", "null")   # 全ページの入力欄の値を持っている
+    return n
 
 
 def _is_field(doc, xref: int, keys: set[str]) -> bool:
@@ -105,14 +133,27 @@ def _is_field(doc, xref: int, keys: set[str]) -> bool:
 
 
 def _count_parts(doc) -> int:
-    """画像・図・模様の数。"""
-    return sum(1 for x in range(1, doc.xref_length())
-               if doc.xref_is_stream(x) and (doc.xref_get_key(x, "Subtype")[1] in ("/Image", "/Form")
-                                             or doc.xref_get_key(x, "PatternType")[0] != "null"))
+    """ページや図の部品置き場（Resources）に並んでいる、画像・図・文字の形・模様などの数。"""
+    n = 0
+    for xref in range(1, doc.xref_length()):
+        if "Resources" not in _keys(doc, xref):
+            continue
+        for kind in ("XObject", "Font", "Pattern", "Properties", "ExtGState"):
+            typ, value = doc.xref_get_key(xref, f"Resources/{kind}")
+            if typ == "dict":   # キーを数えるため、いったん別のオブジェクトにする
+                box = doc.get_new_xref()
+                doc.update_object(box, value)
+                n += len(_keys(doc, box))
+            elif typ == "xref":
+                n += len(_keys(doc, _refs(value)[0]))
+    return n
 
 
 def _looks_same(a, b) -> bool:
+    """全ページの見た目と、注釈・入力欄の数が同じか。"""
     for pa, pb in zip(a, b, strict=True):
+        if [x[1] for x in pa.annot_xrefs()] != [x[1] for x in pb.annot_xrefs()]:
+            return False
         zoom = CHECK_WIDTH / max(pa.rect.width, pa.rect.height, 1)
         x, y = (p.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), alpha=False, colorspace=pymupdf.csRGB)
                 for p in (pa, pb))

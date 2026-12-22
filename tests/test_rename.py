@@ -347,6 +347,31 @@ def test_dates_and_producer_alone_are_not_author_info(tmp_path):
     assert rename.pdf_extras(str(tmp_path / "a.pdf")) == []
 
 
+@pytest.mark.parametrize("info, expected", [("99 0 R", []), ("<</Author(OFFICENAME)>>", ["作成者などの情報"]),
+                                            ("<</Company null>>", [])])
+def test_unusual_info_is_handled(tmp_path, info, expected):
+    """情報の欄が、ない所を指していたり、末尾に直接書かれていたりしても、止まらずに消す。"""
+    doc = pymupdf.open(); doc.new_page()
+    if "null" in info:
+        x = doc.get_new_xref(); doc.update_object(x, info); info = f"{x} 0 R"
+    doc.xref_set_key(-1, "Info", info)
+    src, out = _strip_one(tmp_path, doc)
+    assert rename.pdf_extras(src) == expected and rename.pdf_extras(out) == []
+    assert b"OFFICENAME" not in open(out, "rb").read()
+
+
+def test_comment_that_mentions_a_script_is_left_alone(tmp_path):
+    """注釈の文面に「/S/JavaScript」と書いてあるだけなら、知らせず、書き換えない。"""
+    doc = pymupdf.open()
+    x = doc.get_new_xref()
+    doc.update_object(x, r"<</Type/Annot/Subtype/Text/Rect[0 0 9 9]/Contents(memo \(1\) /S/JavaScript /JS(a) found)>>")
+    doc.xref_set_key(doc.new_page().xref, "Annots", f"[{x} 0 R]")
+    src, out = _strip_one(tmp_path, doc)
+    assert rename.pdf_extras(src) == ["注釈"]
+    with pymupdf.open(out) as d:
+        assert d[0].first_annot.info["content"] == "memo (1) /S/JavaScript /JS(a) found"
+
+
 def test_script_in_directly_written_annotation_is_removed(tmp_path):
     """別オブジェクトにせず、ページの中に直接書かれた注釈のスクリプトも消す（注釈は残す）。"""
     doc = pymupdf.open()
@@ -355,6 +380,7 @@ def test_script_in_directly_written_annotation_is_removed(tmp_path):
     src, out = _strip_one(tmp_path, doc)
     assert "JavaScript・自動の動作" in rename.pdf_extras(src)
     assert "JavaScript・自動の動作" not in rename.pdf_extras(out) and "/JavaScript" not in _everything(out)
+    assert "app.alert" not in _everything(out)
     assert "/Square" in _everything(out)
 
 

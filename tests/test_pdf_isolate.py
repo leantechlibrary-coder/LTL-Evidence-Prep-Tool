@@ -88,6 +88,61 @@ def _annot_pages(extra: str):
     return doc
 
 
+def _hide_pages():
+    """各ページの印が、次のページの注釈（文面に目印）の表示を切り替える。"""
+    doc = _text_pages()
+    notes = [_new(doc, f"<</Type/Annot/Subtype/Text/Rect[50 50 70 70]/Contents({m})>>") for m in MARKS]
+    for i, page in enumerate(doc):
+        a = _new(doc, f"<</Type/Annot/Subtype/Stamp/Rect[10 10 40 40]/A<</S/Hide/T {notes[(i + 1) % 3]} 0 R>>>>")
+        doc.xref_set_key(page.xref, "Annots", f"{_new(doc, f'[{a} 0 R {notes[i]} 0 R]')} 0 R")
+    return doc
+
+
+def _tagged_pages():
+    """読み上げ用の構造に各ページの文面が入っていて、印の移動先が構造を指す。"""
+    doc = _text_pages()
+    root = _new(doc, "<<>>")
+    elems = [_new(doc, f"<</S/P/P {root} 0 R/Pg {p.xref} 0 R/K 0/ActualText({m})>>") for p, m in zip(doc, MARKS)]
+    doc.update_object(root, "<</Type/StructTreeRoot/K[" + " ".join(f"{e} 0 R" for e in elems) + "]>>")
+    doc.xref_set_key(doc.pdf_catalog(), "StructTreeRoot", f"{root} 0 R")
+    for page, e in zip(doc, elems):
+        a = _new(doc, "<</Type/Annot/Subtype/Stamp/Rect[10 10 40 40]"
+                      f"/A<</S/GoTo/D[{page.xref} 0 R/Fit]/SD[{e} 0 R/Fit]>>>>")
+        doc.xref_set_key(page.xref, "Annots", f"[{a} 0 R]")
+    return doc
+
+
+def _xfa_pages():
+    """入力欄の値が、入力欄とは別に XFA にもまとめて入っている。"""
+    doc = _widget_pages()
+    x = _new(doc, "<<>>", " ".join(MARKS).encode())
+    form = doc.pdf_catalog()
+    typ, value = doc.xref_get_key(form, "AcroForm")
+    key = "AcroForm/XFA"
+    if typ == "xref":
+        form, key = int(value.split()[0]), "XFA"
+    doc.xref_set_key(form, key, f"[(datasets) {x} 0 R]")
+    return doc
+
+
+def _marked_pages():
+    """画像も図もないが、読み上げ用の文面（Properties）と文字の形（Type3）の置き場を全ページで共有。"""
+    doc = _text_pages()
+    fonts = []
+    for m in MARKS:
+        glyph = _new(doc, "<<>>", f"500 0 0 0 500 500 d1 0 0 500 500 re f % {m}".encode())
+        fonts.append(_new(doc, "<</Type/Font/Subtype/Type3/FontBBox[0 0 500 500]/FontMatrix[.001 0 0 .001 0 0]"
+                               f"/CharProcs<</a {glyph} 0 R>>/Encoding<</Differences[97/a]>>/FirstChar 97/LastChar 97"
+                               "/Widths[500]/Resources<<>>>>"))
+    shared = _new(doc, "<</Font<<" + "".join(f"/T{i} {f} 0 R" for i, f in enumerate(fonts)) + ">>/Properties<<"
+                  + "".join(f"/P{i}<</ActualText({m})>>" for i, m in enumerate(MARKS)) + ">>>>")
+    for i, page in enumerate(doc):
+        draw = f"/Span /P{i} BDC BT /T{i} 30 Tf 40 300 Td (a) Tj ET EMC"
+        doc.xref_set_key(page.xref, "Resources", f"{shared} 0 R")
+        doc.xref_set_key(page.xref, "Contents", f"{_new(doc, '<<>>', draw.encode())} 0 R")
+    return doc
+
+
 CASES = {
     "文字だけ": _text_pages,
     "全ページで共有の置き場": lambda: _form_pages("page"),
@@ -98,6 +153,10 @@ CASES = {
     "移動する印": lambda: _annot_pages("/Subtype/Stamp/A<</S/GoTo/D[NEXT/Fit]>>"),
     "移動するリンク": lambda: _annot_pages("/Subtype/Link/Dest[NEXT/Fit]"),
     "独自の参照": lambda: _annot_pages("/Subtype/Text/Contents(x)/MyRef NEXT"),
+    "ほかの注釈を切り替える印": _hide_pages,
+    "読み上げ用の構造": _tagged_pages,
+    "XFA": _xfa_pages,
+    "画像のない共有の置き場": _marked_pages,
 }
 
 
@@ -134,6 +193,34 @@ def test_split_keeps_fields_usable(tmp_path):
     for i, f in enumerate(res.files):
         with pymupdf.open(str(pathlib.Path(res.output_dir) / f)) as doc:
             assert [(w.field_name, w.field_value) for w in doc[0].widgets()] == [(f"form.f{i}", MARKS[i])]
+
+
+def test_split_keeps_annotation_with_text_in_another_object(tmp_path):
+    """注釈の文面・添付が別オブジェクトに書かれていても、そのページの注釈は残す（ページと取り違えない）。"""
+    doc = _text_pages()
+    text, look = _new(doc, "(COMMENT)"), _new(
+        doc, "<</Type/XObject/Subtype/Form/BBox[0 0 60 60]>>", b"0 0 60 60 re f")
+    a = _new(doc, f"<</Subtype/Stamp/Rect[100 100 160 160]/Contents {text} 0 R/AP<</N {look} 0 R>>>>")
+    doc.xref_set_key(doc[0].xref, "Annots", f"[{a} 0 R]")
+    src = _save(doc, tmp_path / "束.pdf")
+    res = split.split_pdf(src, [1])
+    with pymupdf.open(src) as before, pymupdf.open(str(pathlib.Path(res.output_dir) / res.files[0])) as after:
+        assert after[0].first_annot.info["content"] == "COMMENT"
+        assert after[0].get_pixmap().samples == before[0].get_pixmap().samples
+
+
+def test_split_stops_when_an_annotation_would_be_lost(tmp_path, monkeypatch):
+    """見た目が同じでも、注釈が減っていたら止める。"""
+    src = _save(_annot_pages("/Subtype/Stamp/A<</S/GoTo/D[NEXT/Fit]>>"), tmp_path / "束.pdf")
+    real = pdf_isolate._cut_other_pages
+
+    def cut_too_much(doc):
+        doc.xref_set_key(doc.page_xref(0), "Annots", "[]")
+        return real(doc)
+
+    monkeypatch.setattr(pdf_isolate, "_cut_other_pages", cut_too_much)
+    with pytest.raises(pdf_isolate.IsolationError):
+        split.split_pdf(src, [1])
 
 
 def test_split_keeps_plain_pdf_as_it_was(tmp_path):

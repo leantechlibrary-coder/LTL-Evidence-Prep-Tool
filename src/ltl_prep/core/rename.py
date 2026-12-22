@@ -210,24 +210,31 @@ _OBJECT_INFO = ("Metadata", "PieceInfo")   # ページや画像ごとに付く�
 
 def _info_keys(doc) -> list[tuple[int, str]]:
     """作成者などの情報が書かれた所（オブジェクトの番号, キー）。会社名などの独自の欄も含む。"""
+    typ, value = doc.xref_get_key(-1, "Info")
+    info = int(value.split()[0]) if typ == "xref" else 0
     found = []
     for xref in range(1, doc.xref_length()):
         try:
             keys = doc.xref_get_keys(xref)
         except Exception:  # noqa: BLE001 — 辞書でないもの・壊れたものは飛ばす
             continue
-        found += [(xref, k) for k in _OBJECT_INFO if k in keys and doc.xref_get_key(xref, k)[0] != "null"]
-    typ, value = doc.xref_get_key(-1, "Info")
-    if typ == "xref":
-        info = int(value.split()[0])
-        found += [(info, k) for k in doc.xref_get_keys(info)
-                  if k not in _PLAIN_INFO and doc.xref_get_key(info, k)[1].strip()]
+        wanted = [k for k in keys if k in _OBJECT_INFO or (xref == info and k not in _PLAIN_INFO)]
+        found += [(xref, k) for k in wanted
+                  if (v := doc.xref_get_key(xref, k))[0] != "null" and v[1].strip()]
     return found
+
+
+def _has_info(doc) -> bool:
+    if _info_keys(doc):
+        return True
+    meta = doc.metadata or {}   # 情報がファイルの末尾に直接書かれているもの
+    return any((meta.get(k) or "").strip() for k in ("author", "title", "subject", "keywords", "creator"))
 
 
 def _remove_info(doc) -> None:
     for xref, key in _info_keys(doc):
         doc.xref_set_key(xref, key, "null")
+    doc.xref_set_key(-1, "Info", "null")
     doc.set_metadata({})
     doc.del_xml_metadata()
 
@@ -239,7 +246,7 @@ def pdf_extras(path: str) -> list[str]:
         with pymupdf.open(path) as doc:
             if doc.needs_pass or doc.is_encrypted:
                 return []
-            if _info_keys(doc):
+            if _has_info(doc):
                 found.append("作成者などの情報")
             if doc.embfile_count():
                 found.append("添付ファイル")
