@@ -126,9 +126,10 @@ class Page(QWidget):
         self.error = error_label()
         self.error.hide()
         bottom.addWidget(self.error)
+        self._details = ""   # 今出している想定外のエラーの詳細
         self.copy_button = QPushButton()   # 想定外のエラーのときだけ出す
         self.copy_button.setToolTip(error_details.COPY_TIP)
-        self.copy_button.clicked.connect(lambda: error_details.copy(self.error.text(), self.copy_button))
+        self.copy_button.clicked.connect(lambda: error_details.copy(self._details, self.copy_button))
         self.copy_button.hide()
         bottom.addWidget(self.copy_button, 0, Qt.AlignmentFlag.AlignLeft)
         self.bottom_area.hide()   # 結果もエラーもないときは場所を取らない
@@ -254,7 +255,8 @@ class Page(QWidget):
         self.error.setText(message)
         self.error.show()
         self.copy_button.setText(error_details.COPY_LABEL)
-        self.copy_button.setVisible(bool(error_details.details_for(message)))
+        self._details = error_details.details_for(message)
+        self.copy_button.setVisible(bool(self._details))
         self.bottom_area.show()
 
     def show_result(self, message: str, output_dir: str | Path | None = None,

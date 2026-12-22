@@ -43,7 +43,7 @@ def describe(exc: BaseException) -> str:
                       "場所（下ほど、エラーが起きた所に近い）：", *places[-MAX_FRAMES:]])
 
 
-def copy(message: str, button: QAbstractButton) -> None:
+def copy(details: str, button: QAbstractButton) -> None:
     """詳細をクリップボードに入れ、ボタンの文字で知らせる。"""
-    QApplication.clipboard().setText(details_for(message))
+    QApplication.clipboard().setText(details)
     button.setText(COPIED_LABEL)

@@ -26,7 +26,7 @@ from ...core import rename
 from ...core.rename_input import SUPPORTED_EXTS, parse_pasted, read_records
 from .. import theme
 from ..widgets import MAX_ROWS_SHOWN, NoteBox, PathPicker, and_more, bullets, error_label, sub_label
-from ..worker import Job
+from ..worker import Job, describe_error
 from .base import Page
 
 STATUS_LABEL = {
@@ -222,8 +222,7 @@ class RenamePage(Page):
             self.plans = []
             self.table.setRowCount(0)
             self.summary.setText("")
-            msg = str(exc) if isinstance(exc, (ValueError, OSError)) else type(exc).__name__
-            self.show_error(f"変換の予定を作れませんでした：{msg}")
+            self.show_error(f"変換の予定を作れませんでした：{describe_error(exc)}")
             self.refresh()
             return
         self._fill_table()

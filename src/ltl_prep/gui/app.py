@@ -34,10 +34,12 @@ def _error_box(exc: BaseException) -> QMessageBox:
     box = QMessageBox(QMessageBox.Icon.Warning, APP_TITLE,
                       f"{text}。\n直前の操作は完了していない可能性があります。入力した内容は残っています。",
                       QMessageBox.StandardButton.Ok)
+    box.setEscapeButton(QMessageBox.StandardButton.Ok)   # ボタンが2つでも、Esc と窓の×で閉じられるように
+    details = error_details.details_for(text)
     button = box.addButton(error_details.COPY_LABEL, QMessageBox.ButtonRole.ActionRole)
     button.setToolTip(error_details.COPY_TIP)
     button.clicked.disconnect()   # 押すと閉じる、という元の動きを外す
-    button.clicked.connect(lambda: error_details.copy(text, button))
+    button.clicked.connect(lambda: error_details.copy(details, button))
     return box
 
 

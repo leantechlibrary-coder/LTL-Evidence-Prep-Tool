@@ -32,7 +32,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: windows-build-${{ github.ref }}
+  # 手で動かした分は、後の push で止めない（途中で止まると、受け渡し用のファイルが残るため）
+  group: windows-build-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || '' }}
   cancel-in-progress: true
 
 env:
@@ -168,7 +169,7 @@ jobs:
         run: |
           short="${GITHUB_SHA:0:7}"
           gh release create "trial-$short" $(find out -type f) \
-            --repo "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" --title "試用ビルド $short" \
+            --repo "$GITHUB_REPOSITORY" --draft --title "試用ビルド $GITHUB_REF_NAME $short" \
             --notes "実機で試すためのビルドです。公開しないでください。"
 
       - name: Create draft release

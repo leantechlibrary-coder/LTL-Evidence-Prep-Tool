@@ -4,6 +4,8 @@ import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
+from PyQt6.QtCore import Qt
+from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QMessageBox
 
 from ltl_prep import __version__
@@ -74,6 +76,39 @@ def test_page_shows_copy_button_only_for_unexpected_errors(app, page):
     assert page.copy_button.isHidden()
 
 
+def test_each_page_copies_its_own_error(app, page):
+    """同じ種類のエラーが後から別の画面で出ても、その画面に出ているエラーの詳細をコピーする。"""
+    def alpha():
+        return {}["x"]
+
+    other = Page()
+    try:
+        alpha()
+    except KeyError as e:
+        page.show_error(describe_error(e))
+    other.show_error(describe_error(_raised(KeyError("y"))))
+    page.copy_button.click()
+    assert " alpha" in app.clipboard().text()
+    other.deleteLater()
+
+
+def test_rename_preview_error_has_copy_button(app, tmp_path, monkeypatch):
+    """ファイル名変換の予定を作るときの想定外のエラーにも、ボタンが出る。"""
+    from ltl_prep.core import rename
+    from ltl_prep.gui.main_window import MainWindow
+
+    def broken(*_a):
+        return {}["x"]
+    win = MainWindow()
+    p = win.pages["rename"]
+    p.folder.set_path(str(tmp_path))
+    monkeypatch.setattr(rename, "build_plan", broken)
+    p.text.setPlainText("甲1\t契約書")
+    p.refresh_preview()
+    assert not p.copy_button.isHidden() and "KeyError" in p.error.text()
+    win.deleteLater()
+
+
 def test_details_of_an_error_in_the_worker(app):
     """別スレッドの処理で起きたエラーも、起きた場所まで分かる。"""
     messages = []
@@ -91,7 +126,8 @@ def test_error_box_stays_open_after_copy(app, monkeypatch):
         button = next(b for b in box.buttons() if b.text() == ed.COPY_LABEL)
         button.click()
         done.append((box.isVisible(), button.text(), QApplication.clipboard().text()))
-        box.close()
+        QTest.keyClick(box, Qt.Key.Key_Escape)
+        assert not box.isVisible()   # Esc では閉じる
 
     monkeypatch.setattr(QMessageBox, "exec", press_copy)
     e = _raised(ValueError(SECRET))
