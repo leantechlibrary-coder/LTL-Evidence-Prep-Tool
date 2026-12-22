@@ -49,8 +49,7 @@ DEFAULT_MODELS = {
 MAX_OUTPUT_TOKENS = 4096
 CLOUD_TIMEOUT = 120.0
 BEDROCK_TIMEOUT = 180.0   # Bedrock は新しいスキーマの初回に準備の時間がかかる（最大90秒ほど）
-OLLAMA_TIMEOUT = 600.0
-LOCAL_TIMEOUT = OLLAMA_TIMEOUT
+LOCAL_TIMEOUT = 600.0
 
 # 手入力のモデル名に許す文字（URL・ヘッダーへの混入を防ぐ）
 _MODEL_RE = re.compile(r"^[A-Za-z0-9._:\-]{1,128}$")
@@ -115,120 +114,138 @@ class Request:
     timeout: float
 
 
-def _b64(png: bytes) -> str:
-    return base64.b64encode(png).decode("ascii")
+# ---- 依頼の組み立て（送り先ごとに1つ） ----------------------------------------
+
+_JSON_SCHEMA_FORMAT = {"type": "json_schema", "schema": EXTRACTION_SCHEMA}
 
 
-# ---- 依頼の組み立て ---------------------------------------------------------
+def _user(content) -> list[dict]:
+    return [{"role": "user", "content": content}]
+
+
+def _data_url(img: str) -> str:
+    return f"data:image/png;base64,{img}"
+
+
+def _anthropic_request(model: str, key: str, img: str, prompt: str) -> Request:
+    return Request(
+        endpoints.ANTHROPIC_URL,
+        {"x-api-key": key, "anthropic-version": "2023-06-01"},
+        {
+            "model": model,
+            "max_tokens": MAX_OUTPUT_TOKENS,
+            "output_config": {"format": _JSON_SCHEMA_FORMAT},
+            "messages": _user([
+                {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": img}},
+                {"type": "text", "text": prompt},
+            ]),
+        },
+        CLOUD_TIMEOUT,
+    )
+
+
+def _openai_request(model: str, key: str, img: str, prompt: str) -> Request:
+    return Request(
+        endpoints.OPENAI_URL,
+        {"Authorization": f"Bearer {key}"},
+        {
+            "model": model,
+            "max_output_tokens": MAX_OUTPUT_TOKENS,
+            "store": False,
+            "text": {"format": {**_JSON_SCHEMA_FORMAT, "name": EXTRACTION_SCHEMA_NAME, "strict": True}},
+            "input": _user([
+                {"type": "input_image", "image_url": _data_url(img)},
+                {"type": "input_text", "text": prompt},
+            ]),
+        },
+        CLOUD_TIMEOUT,
+    )
+
+
+def _google_request(model: str, key: str, img: str, prompt: str) -> Request:
+    return Request(
+        endpoints.GOOGLE_URL_TMPL.format(model=quote(model, safe="")),
+        {"x-goog-api-key": key},
+        {
+            "contents": [{"role": "user", "parts": [
+                {"inline_data": {"mime_type": "image/png", "data": img}},
+                {"text": prompt},
+            ]}],
+            "generationConfig": {"responseMimeType": "application/json",
+                                 "responseJsonSchema": EXTRACTION_SCHEMA,
+                                 "maxOutputTokens": MAX_OUTPUT_TOKENS},
+        },
+        CLOUD_TIMEOUT,
+    )
+
+
+def _bedrock_request(model: str, key: str, img: str, prompt: str) -> Request:
+    k = parse_short_term_key(key)
+    problem = bedrock_region_problem(model, k.region)
+    if problem:
+        raise ValueError(problem)
+    # Bedrock はスキーマを JSON の文字列で渡す
+    schema = {"schema": json.dumps(EXTRACTION_SCHEMA, ensure_ascii=False), "name": EXTRACTION_SCHEMA_NAME}
+    return Request(
+        endpoints.BEDROCK_URL_TMPL.format(region=k.region, model=quote(model, safe="")),
+        {"Authorization": f"Bearer {k.token}"},
+        {
+            "messages": _user([
+                {"image": {"format": "png", "source": {"bytes": img}}},
+                {"text": prompt},
+            ]),
+            "inferenceConfig": {"maxTokens": MAX_OUTPUT_TOKENS},
+            "outputConfig": {"textFormat": {"type": "json_schema", "structure": {"jsonSchema": schema}}},
+        },
+        BEDROCK_TIMEOUT,
+    )
+
+
+def _lmstudio_request(model: str, _key: str, img: str, prompt: str) -> Request:
+    """OpenAI 互換の chat/completions。LM Studio の既定ではキーは要らない。"""
+    return Request(
+        endpoints.LMSTUDIO_BASE + "/v1/chat/completions",
+        {},
+        {
+            "model": model,
+            "stream": False,
+            "temperature": 0,
+            "max_tokens": MAX_OUTPUT_TOKENS,
+            "messages": _user([
+                {"type": "image_url", "image_url": {"url": _data_url(img)}},
+                {"type": "text", "text": prompt},
+            ]),
+        },
+        LOCAL_TIMEOUT,
+    )
+
+
+def _ollama_request(model: str, _key: str, img: str, prompt: str) -> Request:
+    return Request(
+        endpoints.OLLAMA_BASE + "/api/chat",
+        {},
+        {"model": model, "stream": False, "messages": [{"role": "user", "content": prompt, "images": [img]}]},
+        LOCAL_TIMEOUT,
+    )
+
+
+_BUILDERS = {
+    ANTHROPIC: _anthropic_request, OPENAI: _openai_request, GOOGLE: _google_request,
+    BEDROCK: _bedrock_request, OLLAMA: _ollama_request, LMSTUDIO: _lmstudio_request,
+}
+
 
 def build_request(provider: str, model: str, key: str, png: bytes, prompt: str = EXTRACTION_PROMPT) -> Request:
     if provider not in PROVIDERS:
         raise ValueError(f"未対応のプロバイダです: {provider}")
     if not is_valid_model_name(provider, model):
         raise ValueError("モデル名に使えない文字が含まれています。")
-    img = _b64(png)
-
-    if provider == ANTHROPIC:
-        return Request(
-            endpoints.ANTHROPIC_URL,
-            {"x-api-key": key, "anthropic-version": "2023-06-01"},
-            {
-                "model": model,
-                "max_tokens": MAX_OUTPUT_TOKENS,
-                "output_config": {"format": {"type": "json_schema", "schema": EXTRACTION_SCHEMA}},
-                "messages": [{"role": "user", "content": [
-                    {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": img}},
-                    {"type": "text", "text": prompt},
-                ]}],
-            },
-            CLOUD_TIMEOUT,
-        )
-    if provider == OPENAI:
-        return Request(
-            endpoints.OPENAI_URL,
-            {"Authorization": f"Bearer {key}"},
-            {
-                "model": model,
-                "max_output_tokens": MAX_OUTPUT_TOKENS,
-                "store": False,
-                "text": {"format": {"type": "json_schema", "name": EXTRACTION_SCHEMA_NAME,
-                                    "schema": EXTRACTION_SCHEMA, "strict": True}},
-                "input": [{"role": "user", "content": [
-                    {"type": "input_image", "image_url": f"data:image/png;base64,{img}"},
-                    {"type": "input_text", "text": prompt},
-                ]}],
-            },
-            CLOUD_TIMEOUT,
-        )
-    if provider == GOOGLE:
-        return Request(
-            endpoints.GOOGLE_URL_TMPL.format(model=quote(model, safe="")),
-            {"x-goog-api-key": key},
-            {
-                "contents": [{"role": "user", "parts": [
-                    {"inline_data": {"mime_type": "image/png", "data": img}},
-                    {"text": prompt},
-                ]}],
-                "generationConfig": {"responseMimeType": "application/json",
-                                     "responseJsonSchema": EXTRACTION_SCHEMA,
-                                     "maxOutputTokens": MAX_OUTPUT_TOKENS},
-            },
-            CLOUD_TIMEOUT,
-        )
-    if provider == BEDROCK:
-        k = parse_short_term_key(key)
-        problem = bedrock_region_problem(model, k.region)
-        if problem:
-            raise ValueError(problem)
-        return Request(
-            endpoints.BEDROCK_URL_TMPL.format(region=k.region, model=quote(model, safe="")),
-            {"Authorization": f"Bearer {k.token}"},
-            {
-                "messages": [{"role": "user", "content": [
-                    {"image": {"format": "png", "source": {"bytes": img}}},
-                    {"text": prompt},
-                ]}],
-                "inferenceConfig": {"maxTokens": MAX_OUTPUT_TOKENS},
-                # Bedrock はスキーマを JSON の文字列で渡す
-                "outputConfig": {"textFormat": {"type": "json_schema", "structure": {"jsonSchema": {
-                    "schema": json.dumps(EXTRACTION_SCHEMA, ensure_ascii=False), "name": EXTRACTION_SCHEMA_NAME,
-                }}}},
-            },
-            BEDROCK_TIMEOUT,
-        )
-    if not is_allowed_local_model(provider, model):
+    if is_local(provider) and not is_allowed_local_model(provider, model):
         raise ValueError(f"{DISPLAY_NAMES[provider]} で使えるのは Gemma 系・Qwen 系の画像対応モデルだけです。")
-    if provider == LMSTUDIO:
-        # OpenAI 互換の chat/completions。LM Studio の既定ではキーは要らない
-        return Request(
-            endpoints.LMSTUDIO_BASE + "/v1/chat/completions",
-            {},
-            {
-                "model": model,
-                "stream": False,
-                "temperature": 0,
-                "max_tokens": MAX_OUTPUT_TOKENS,
-                "messages": [{"role": "user", "content": [
-                    {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{img}"}},
-                    {"type": "text", "text": prompt},
-                ]}],
-            },
-            LOCAL_TIMEOUT,
-        )
-    # OLLAMA
-    return Request(
-        endpoints.OLLAMA_BASE + "/api/chat",
-        {},
-        {
-            "model": model,
-            "stream": False,
-            "messages": [{"role": "user", "content": prompt, "images": [img]}],
-        },
-        OLLAMA_TIMEOUT,
-    )
+    return _BUILDERS[provider](model, key, base64.b64encode(png).decode("ascii"), prompt)
 
 
-# ---- 返答から文字列を取り出す ------------------------------------------------
+# ---- 返答から文字列を取り出す（送り先ごとに1つ） ----------------------------------
 
 def _first_text(parts) -> str:
     for p in parts or []:
@@ -237,36 +254,42 @@ def _first_text(parts) -> str:
     raise http.ProviderError("AIサービスの返事に文章が含まれていませんでした。")
 
 
+def _of_type(parts, kind: str) -> list[dict]:
+    return [c for c in parts if c.get("type") == kind]
+
+
+def _string(value) -> str:
+    if not isinstance(value, str):
+        raise TypeError
+    return value
+
+
+def _bedrock_text(resp: dict) -> str:
+    content = resp["output"]["message"]["content"]
+    if resp.get("stopReason") == "max_tokens" and not any(
+            isinstance(c, dict) and isinstance(c.get("text"), str) for c in content):
+        raise http.ProviderError("AIが考える途中で出力の上限に達し、返答がありませんでした。")
+    return _first_text(content)
+
+
+_EXTRACTORS = {
+    ANTHROPIC: lambda r: _first_text(_of_type(r["content"], "text")),
+    OPENAI: lambda r: _first_text(_of_type(_of_type(r.get("output", []), "message")[0].get("content", []),
+                                           "output_text")),
+    GOOGLE: lambda r: _first_text(r["candidates"][0]["content"]["parts"]),
+    BEDROCK: _bedrock_text,
+    OLLAMA: lambda r: _string(r["message"]["content"]),
+    LMSTUDIO: lambda r: _string(r["choices"][0]["message"]["content"]),
+}
+
+
 def extract_text(provider: str, resp: dict) -> str:
+    if provider not in PROVIDERS:
+        raise ValueError(f"未対応のプロバイダです: {provider}")
     try:
-        if provider == ANTHROPIC:
-            return _first_text([c for c in resp["content"] if c.get("type") == "text"])
-        if provider == OPENAI:
-            for item in resp.get("output", []):
-                if item.get("type") == "message":
-                    return _first_text([c for c in item.get("content", []) if c.get("type") == "output_text"])
-            raise KeyError("output")
-        if provider == GOOGLE:
-            return _first_text(resp["candidates"][0]["content"]["parts"])
-        if provider == BEDROCK:
-            content = resp["output"]["message"]["content"]
-            if resp.get("stopReason") == "max_tokens" and not any(
-                    isinstance(c, dict) and isinstance(c.get("text"), str) for c in content):
-                raise http.ProviderError("AIが考える途中で出力の上限に達し、返答がありませんでした。")
-            return _first_text(content)
-        if provider == LMSTUDIO:
-            text = resp["choices"][0]["message"]["content"]
-            if not isinstance(text, str):
-                raise TypeError
-            return text
-        if provider == OLLAMA:
-            text = resp["message"]["content"]
-            if not isinstance(text, str):
-                raise TypeError
-            return text
+        return _EXTRACTORS[provider](resp)
     except (KeyError, IndexError, TypeError, AttributeError):
         raise http.ProviderError("AIサービスの返事の形式が想定と違いました。") from None
-    raise ValueError(f"未対応のプロバイダです: {provider}")
 
 
 def prompt_with_ocr(ocr_text: str) -> str:
