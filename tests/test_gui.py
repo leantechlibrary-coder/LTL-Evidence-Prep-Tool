@@ -1260,7 +1260,7 @@ def test_schedule_cancel(app, win, tmp_path, monkeypatch):
 
 
 def test_send_confirm_dialog_lists_files(app, tmp_path):
-    from ltl_prep.gui.pages.schedule import SendConfirmDialog
+    from ltl_prep.gui.send_confirm import SendConfirmDialog
     d = _numbered_folder(tmp_path, ("甲001.pdf",))
     dlg = SendConfirmDialog(None, "openai", "gpt-6.2-sol", [("甲001", str(d / "甲001.pdf"))])
     assert dlg.list.count() == 1 and "1ページ目" in dlg.list.item(0).text()
@@ -1622,7 +1622,7 @@ def test_excepthook_keeps_app_running(app, monkeypatch):
 
 def test_schedule_local_adds_paper_remark_and_keeps_notes(app, win, tmp_path, monkeypatch):
     """「紙を電子化」は備考に足す（号証の重複の注意は消さない）。データの書類は備考を黄色に（OCR改善）。"""
-    from PyQt6.QtCore import Qt
+    from ltl_prep.gui.evidence_table import ROLE_GUESS
     from ltl_prep.core import schedule_local as sl
     page = win.pages["schedule"]
     page.accept_input(str(_numbered_folder(tmp_path)))
@@ -1637,7 +1637,7 @@ def test_schedule_local_adds_paper_remark_and_keeps_notes(app, win, tmp_path, mo
     _wait_idle(app, win.runner)
     assert page.cell(0, "remark") == "同じ号証のPDFが複数あります（要確認）、紙を電子化、R6.3頃作成"
     assert page.cell(1, "remark") == ""
-    assert page.table.item(1, 6).data(Qt.ItemDataRole.UserRole + 2)   # 備考が黄色
+    assert page.table.item(1, 6).data(ROLE_GUESS)   # 備考が黄色
 
 
 def test_schedule_form_column_and_confirm(app, win, tmp_path, monkeypatch):
@@ -1657,7 +1657,7 @@ def test_schedule_form_column_and_confirm(app, win, tmp_path, monkeypatch):
 
 
 def test_schedule_merge_and_split_branch_rows(app, win, tmp_path):
-    from ltl_prep.gui.pages import schedule as schedule_page
+    from ltl_prep.gui.evidence_table import ROLE_GUESS
     d = _numbered_folder(tmp_path, names=("甲001.pdf", "甲002-1.pdf", "甲002-2.pdf", "甲002-3.pdf"))
     page = win.pages["schedule"]
     page.accept_input(str(d))
@@ -1673,7 +1673,7 @@ def test_schedule_merge_and_split_branch_rows(app, win, tmp_path):
     assert [page.cell(r, "evidence_number") for r in range(page.table.rowCount())] == ["甲001", "甲002-1~3"]
     assert page.cell(1, "title") == "領収書" and page.cell(1, "date") == "R6.3.1～R6.5.1"
     assert page.row_path(1).endswith("甲002-1.pdf") and "ほか2件" in page.cell(1, "file")
-    assert page.table.item(1, 3).data(schedule_page.ROLE_GUESS)        # 日付が違った → 黄色
+    assert page.table.item(1, 3).data(ROLE_GUESS)        # 日付が違った → 黄色
     assert page.has_unsaved()
     assert [it.evidence_number for it in page.items()] == ["甲001", "甲002-1~3"]
     # 分けると元の3行に戻る
@@ -1893,7 +1893,7 @@ def test_schedule_cannot_export_twice_until_edited(app, win, tmp_path):
 
 
 def test_schedule_table_zoom_and_wide_editor(app, win, tmp_path):
-    from ltl_prep.gui.pages.schedule import COL, WideTextDelegate
+    from ltl_prep.gui.evidence_table import COL, WideTextDelegate
     page = win.pages["schedule"]
     page.accept_input(str(_numbered_folder(tmp_path, ("甲001.pdf",))))
     pt = page.table_font_pt()

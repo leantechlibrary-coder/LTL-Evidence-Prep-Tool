@@ -170,6 +170,14 @@ class Draft:
         return {"title": self.title, "date": self.date, "author": self.author, "purpose": self.purpose,
                 "remark": self.remark}
 
+    def note_scanned(self) -> None:
+        """紙のスキャンなら備考に「紙を電子化」を入れる。どちらに判断したかを説明に残す。"""
+        if self.scanned:
+            self.remark = PAPER_SCAN_REMARK + ("、" + self.remark if self.remark else "")
+            self.notes["remark"] = "紙をスキャンしたPDFと判断し、「紙を電子化」を入れました。"
+        elif self.scanned is False:
+            self.notes["remark"] = "もともとデータの書類と判断し、「紙を電子化」を入れていません。"
+
 
 def _expand_org(text: str) -> str:
     for a, b in _ORG_ABBR:
@@ -513,11 +521,7 @@ def draft_pdf(path: str, use_ocr: bool | None = None, paper_remark: bool = True)
     d.by_ocr = by_ocr
     d.scanned = scanned
     if paper_remark:
-        if scanned:
-            d.remark = PAPER_SCAN_REMARK + ("、" + d.remark if d.remark else "")
-            d.notes["remark"] = "紙をスキャンしたPDFと判断し、「紙を電子化」を入れました。"
-        else:
-            d.notes["remark"] = "もともとデータの書類と判断し、「紙を電子化」を入れていません。"
+        d.note_scanned()
     if by_ocr:
         d.sure.clear()   # OCR で読んだ欄は、確かそうでも人に確かめてもらう
     return d

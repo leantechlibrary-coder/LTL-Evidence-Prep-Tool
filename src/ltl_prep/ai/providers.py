@@ -116,9 +116,6 @@ class Request:
 
 # ---- 依頼の組み立て（送り先ごとに1つ） ----------------------------------------
 
-_JSON_SCHEMA_FORMAT = {"type": "json_schema", "schema": EXTRACTION_SCHEMA}
-
-
 def _user(content) -> list[dict]:
     return [{"role": "user", "content": content}]
 
@@ -134,7 +131,7 @@ def _anthropic_request(model: str, key: str, img: str, prompt: str) -> Request:
         {
             "model": model,
             "max_tokens": MAX_OUTPUT_TOKENS,
-            "output_config": {"format": _JSON_SCHEMA_FORMAT},
+            "output_config": {"format": {"type": "json_schema", "schema": EXTRACTION_SCHEMA}},
             "messages": _user([
                 {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": img}},
                 {"type": "text", "text": prompt},
@@ -152,7 +149,8 @@ def _openai_request(model: str, key: str, img: str, prompt: str) -> Request:
             "model": model,
             "max_output_tokens": MAX_OUTPUT_TOKENS,
             "store": False,
-            "text": {"format": {**_JSON_SCHEMA_FORMAT, "name": EXTRACTION_SCHEMA_NAME, "strict": True}},
+            "text": {"format": {"type": "json_schema", "name": EXTRACTION_SCHEMA_NAME,
+                                "schema": EXTRACTION_SCHEMA, "strict": True}},
             "input": _user([
                 {"type": "input_image", "image_url": _data_url(img)},
                 {"type": "input_text", "text": prompt},
