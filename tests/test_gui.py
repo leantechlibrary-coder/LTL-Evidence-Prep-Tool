@@ -413,7 +413,7 @@ def test_unreadable_pdf_is_not_added(app, win, tmp_path):
 
 def test_split_draft_survives_leaving_and_cancel_discards(app, win, tmp_path, _no_modal_dialogs):
     from conftest import make_pdf
-    from ltl_prep.gui.pages.stamp import ROLE_WARN
+    from ltl_prep.gui.evidence_list import ROLE_WARN
     src = tmp_path / "a.pdf"
     make_pdf(src, pages=4)
     e, page = _open_detour(app, win, "split", src)
@@ -670,7 +670,7 @@ def _stamp_folder(tmp_path, n=4):
 
 
 def _labels(page):
-    from ltl_prep.gui.pages.stamp import ROLE_LABEL, ROLE_PATH
+    from ltl_prep.gui.evidence_list import ROLE_LABEL, ROLE_PATH
     from pathlib import Path
     return [(page.list.item(i).data(ROLE_LABEL), Path(page.list.item(i).data(ROLE_PATH)).name)
             for i in range(page.list.count())]
@@ -732,7 +732,7 @@ def test_stamp_page_bad_custom_prefix_blocks_run(win, tmp_path):
 
 
 def test_stamp_page_rotate_one_at_a_time(win, tmp_path):
-    from ltl_prep.gui.pages.stamp import ROLE_ROTATE
+    from ltl_prep.gui.evidence_list import ROLE_ROTATE
     d = _stamp_folder(tmp_path, 2)
     page = win.pages["stamp"]
     page.accept_input(str(d))
@@ -860,7 +860,7 @@ def test_stamp_stops_when_file_changed_outside(win, tmp_path):
 
 def test_stamp_warns_when_file_names_have_other_numbers(win, tmp_path):
     from conftest import make_pdf
-    from ltl_prep.gui.pages.stamp import ROLE_WARN
+    from ltl_prep.gui.evidence_list import ROLE_WARN
     d = tmp_path / "追加"
     d.mkdir()
     make_pdf(d / "甲015.pdf", text="a")

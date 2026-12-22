@@ -25,6 +25,16 @@ def and_more(total: int, shown: int, lead: str = "…") -> str:
     return f"{lead}ほか{total - shown}件" if total > shown else ""
 
 
+MAX_ROWS_SHOWN = 10   # お知らせに並べる行の数。残りは「…ほかN件」
+
+
+def bullets(rows: list[tuple[str, str]]) -> list[str]:
+    """「・名前：理由」の行。多ければ途中までにして「…ほかN件」を足す。"""
+    lines = [f"・{name}：{why}" for name, why in rows[:MAX_ROWS_SHOWN]]
+    more = and_more(len(rows), MAX_ROWS_SHOWN)
+    return [*lines, more] if more else lines
+
+
 def primary_button(text: str) -> QPushButton:
     """実行ボタン（緑）。"""
     b = QPushButton(text)

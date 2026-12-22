@@ -17,6 +17,7 @@ from PyQt6.QtWidgets import (
 
 from ..core.split import iter_thumbnails
 from . import theme
+from .widgets import rgb_image
 
 RENDER_WIDTH = 260          # 描く幅（画素）。表示はこれ以下に縮めて使う
 CAPTION_HEIGHT = 40         # 画像の下の文字欄
@@ -41,7 +42,7 @@ class ThumbnailLoader(QThread):
     def run(self) -> None:
         try:
             for i, w, h, stride, data in iter_thumbnails(self.path, self.width, self._stop.is_set):
-                img = QImage(data, w, h, stride, QImage.Format.Format_RGB888).copy()
+                img = rgb_image(w, h, stride, data)
                 self.page_ready.emit(i, img)
         except Exception:  # noqa: BLE001 — 途中で読めなくなったPDF
             if not self._stop.is_set():

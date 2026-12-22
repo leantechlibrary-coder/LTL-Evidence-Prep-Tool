@@ -67,14 +67,11 @@ class SendConfirmDialog(QDialog):
         if it is None:
             return
         path = it.data(_ROLE_PATH)
-        gen = split.iter_thumbnails(path, 250)
         try:
-            _i, w, h, stride, data = next(gen)
+            image = rgb_image(*split.first_thumbnail(path, 250))
         except Exception:  # noqa: BLE001
             self.preview.setText("このPDFは表示できません\n（送らずに失敗として扱います）")
             return
-        finally:
-            gen.close()
-        pm = QPixmap.fromImage(rgb_image(w, h, stride, data))
+        pm = QPixmap.fromImage(image)
         self.preview.setPixmap(pm.scaled(250, 350, Qt.AspectRatioMode.KeepAspectRatio,
                                          Qt.TransformationMode.SmoothTransformation))

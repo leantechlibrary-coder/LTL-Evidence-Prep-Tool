@@ -25,7 +25,7 @@ from PyQt6.QtWidgets import (
 from ...core import rename
 from ...core.rename_input import SUPPORTED_EXTS, parse_pasted, read_records
 from .. import theme
-from ..widgets import NoteBox, PathPicker, error_label, sub_label
+from ..widgets import MAX_ROWS_SHOWN, NoteBox, PathPicker, and_more, bullets, error_label, sub_label
 from ..worker import Job
 from .base import Page
 
@@ -49,7 +49,6 @@ PLACEHOLDER = (
     "甲1の2\t重要事項説明書\n"
     "甲3-1~2\t写真"
 )
-MAX_ERRORS_SHOWN = 10
 EDITED_TIP = "証拠説明書の標目と違います。提出する証拠説明書も同じに直してください。"
 DONE_TIP = "書き出しました。フォルダ・号証・標目を変えると、もう一度書き出せます。"
 STALE_NOTE = ("番号付与を解除しているか、番号を付け直しました。古い番号のPDFで提出用を作らないよう、"
@@ -63,8 +62,7 @@ def records_to_text(records: list[tuple[str, str]]) -> str:
 
 def plan_label(p: rename.Plan) -> str:
     if p.kosho:   # ファイル名と同じ「甲002」「甲002-1」の形で出す
-        k = p.kosho
-        return f"{k.seibetsu}{k.kigou}{k.number:03d}" + (f"-{k.branch}" if k.branch is not None else "")
+        return p.kosho.code()
     if p.status == rename.STATUS_MERGE and p.new_name:
         return Path(p.new_name).stem.split(" ")[0]   # 範囲（甲001-1~2）
     return ""
@@ -310,9 +308,8 @@ class RenamePage(Page):
 
     def refresh(self) -> None:
         super().refresh()
-        if hasattr(self, "stale_note"):
-            self.stale_note.setVisible(self.is_stale())
-            self.refresh_run_tip()
+        self.stale_note.setVisible(self.is_stale())
+        self.refresh_run_tip()
 
     def _input_key(self) -> tuple:
         return (self.folder.path(), self.text.toPlainText(), self._loaded_sig)
@@ -322,7 +319,7 @@ class RenamePage(Page):
         return self._written_key is not None and self._written_key == self._input_key()
 
     def can_run(self) -> bool:
-        return (any(p.will_output for p in getattr(self, "plans", [])) and not self.is_stale()
+        return (any(p.will_output for p in self.plans) and not self.is_stale()
                 and not self.already_written())
 
     def refresh_run_tip(self) -> None:
@@ -367,7 +364,7 @@ class RenamePage(Page):
                 self, self.TITLE,
                 f"次の{len(skipped)}件は書き出しません（提出用に入りません）。このまま書き出しますか？\n\n"
                 + "\n".join(f"・{plan_label(p) or p.current_name or '？'}：{STATUS_LABEL.get(p.status, p.status)}"
-                            for p in skipped[:MAX_ERRORS_SHOWN]))
+                            for p in skipped[:MAX_ROWS_SHOWN]))
             if ans != QMessageBox.StandardButton.Yes:
                 return
         extras: list[tuple[str, list[str]]] = []
@@ -388,9 +385,7 @@ class RenamePage(Page):
 
     def ask_extras(self, extras: list[tuple[str, list[str]]]) -> bool | None:
         """見えにくい中身を持つPDFを知らせる。戻り値: True＝作成者などの情報とJavaScript・自動の動作を消す、False＝そのまま、None＝やめる。"""
-        lines = [f"・{name}：{'・'.join(kinds)}" for name, kinds in extras[:MAX_ERRORS_SHOWN]]
-        if len(extras) > MAX_ERRORS_SHOWN:
-            lines.append(f"…ほか{len(extras) - MAX_ERRORS_SHOWN}件")
+        lines = bullets([(name, "・".join(kinds)) for name, kinds in extras])
         box = QMessageBox(self)
         box.setWindowTitle("提出前の確認")
         box.setIcon(QMessageBox.Icon.Warning)
@@ -425,13 +420,10 @@ class RenamePage(Page):
         if skipped:   # 書き出さなかった号証は必ず出す（欠けたまま完成に見せない。レビュー M3）
             lines.append("書き出していない号証：" + "、".join(
                 f"{plan_label(p) or p.current_name or '？'}（{STATUS_LABEL.get(p.status, p.status)}）"
-                for p in skipped[:MAX_ERRORS_SHOWN]) + (f" ほか{len(skipped) - MAX_ERRORS_SHOWN}件"
-                                                        if len(skipped) > MAX_ERRORS_SHOWN else ""))
+                for p in skipped[:MAX_ROWS_SHOWN]) + and_more(len(skipped), MAX_ROWS_SHOWN, " "))
         if failed:
             lines.append(f"{len(failed)}件は書き出せませんでした：")
-            lines += [f"・{p.current_name or p.new_name}：{m}" for p, m in failed[:MAX_ERRORS_SHOWN]]
-            if len(failed) > MAX_ERRORS_SHOWN:
-                lines.append(f"…ほか{len(failed) - MAX_ERRORS_SHOWN}件")
+            lines += bullets([(p.current_name or p.new_name, m) for p, m in failed])
         if lines:
             self.show_error("\n".join(lines))
 

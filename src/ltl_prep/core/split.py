@@ -143,3 +143,12 @@ def iter_thumbnails(src: str, width: int, should_stop=lambda: False):
             pix = page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), alpha=False,
                                   colorspace=pymupdf.csRGB)
             yield i, pix.width, pix.height, pix.stride, bytes(pix.samples)
+
+
+def first_thumbnail(src: str, width: int) -> tuple[int, int, int, bytes]:
+    """1ページ目の縮小画像。戻り値: (幅, 高さ, 1行のバイト数, RGBの画素バイト列)。"""
+    gen = iter_thumbnails(src, width)
+    try:
+        return next(gen)[1:]
+    finally:
+        gen.close()   # 2ページ目以降は描かずにPDFを閉じる

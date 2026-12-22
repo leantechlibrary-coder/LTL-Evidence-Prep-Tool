@@ -12,169 +12,32 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PyQt6.QtCore import QItemSelectionModel, QRect, QSize, Qt, pyqtSignal
-from PyQt6.QtGui import QColor, QFont, QFontMetricsF, QImage, QPainter, QPixmap, QTransform
+from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPixmap, QTransform
 from PyQt6.QtWidgets import (
     QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QFileDialog, QFrame,
-    QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
-    QPushButton, QRadioButton, QSpinBox, QStyle, QStyledItemDelegate, QVBoxLayout,
+    QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QRadioButton, QSpinBox, QVBoxLayout,
 )
 
 from ...core import evidence_set as es
 from ...core import safepath, split, stamp
 from .. import theme
-from ..widgets import NoteBox, error_label, local_paths, sub_label
+from ..evidence_list import ROLE_ID, ROLE_LABEL, ROLE_PATH, ROLE_ROTATE, ROLE_WARN, EvidenceList
+from ..widgets import MAX_ROWS_SHOWN, NoteBox, and_more, bullets, error_label, local_paths, rgb_image, sub_label
 from ..worker import Job
 from .base import Page
 
-ROLE_PATH = Qt.ItemDataRole.UserRole + 1
-ROLE_BRANCH = Qt.ItemDataRole.UserRole + 2
-ROLE_ROTATE = Qt.ItemDataRole.UserRole + 3
-ROLE_LABEL = Qt.ItemDataRole.UserRole + 4    # 刻印する番号（表示用）
-ROLE_ID = Qt.ItemDataRole.UserRole + 5       # 証拠一覧の id
-ROLE_INFO = Qt.ItemDataRole.UserRole + 6     # 右に出す情報（ページ数・状態）
-ROLE_WARN = Qt.ItemDataRole.UserRole + 7     # 赤で出す注意（描きかけ・ファイル名の号証の食い違い）
-
 COLORS = {"赤": (1, 0, 0), "黒": (0, 0, 0), "青": (0, 0, 1)}
 STYLES = {"001（例：甲001）": "num3", "第1号証（例：甲第1号証）": "gou"}
-NUMBER_COL_WIDTH = 150
-INFO_COL_WIDTH = 250
 PREVIEW_WIDTH = 220
-MAX_ERRORS_SHOWN = 10
 MAX_CHANGES_SHOWN = 5
-EMPTY_TEXT = ("証拠のPDFが入ったフォルダか、PDFファイルを、ここにドラッグします\n"
-              "（「フォルダを追加」「ファイルを追加」でも入れられます）。\n\n"
-              "スキャンした束もそのまま入れて、選んで「分割する」で証拠ごとに分けます。")
 LOCK_TIP = "番号を付けた後は変えられません。直すときは、右下の「番号付与を解除」を押してください。"
 
 
 def describe_changes(changes: list[tuple[str, str]]) -> str:
     """番号が変わった証拠の一覧（甲005→甲009 …）。"""
     shown = "、".join(f"{a}→{b}" for a, b in changes[:MAX_CHANGES_SHOWN])
-    more = f" ほか{len(changes) - MAX_CHANGES_SHOWN}件" if len(changes) > MAX_CHANGES_SHOWN else ""
-    return f"番号が変わった証拠：{len(changes)}件（{shown}{more}）"
-
-
-class _RowDelegate(QStyledItemDelegate):
-    """1行を「番号｜ファイル名｜回転」の形で描く。"""
-
-    def sizeHint(self, option, index):  # noqa: N802
-        return QSize(0, int(option.fontMetrics.height() * 1.9))
-
-    def paint(self, p: QPainter, option, index):
-        p.save()
-        r = option.rect
-        selected = bool(option.state & QStyle.StateFlag.State_Selected)
-        p.fillRect(r, QColor(theme.SELECTED_ROW if selected else theme.PANEL))
-        p.setPen(QColor(theme.BORDER))
-        p.drawLine(r.bottomLeft(), r.bottomRight())
-
-        branch = bool(index.data(ROLE_BRANCH))
-        label = index.data(ROLE_LABEL) or ""
-        num_rect = QRect(r.left() + 10, r.top(), NUMBER_COL_WIDTH - 10, r.height())
-        f = QFont(p.font())
-        f.setBold(True)
-        p.setFont(f)
-        p.setPen(QColor(theme.TEXT))
-        p.drawText(num_rect, Qt.AlignmentFlag.AlignVCenter, ("└ " if branch else "") + label)
-
-        f.setBold(False)
-        p.setFont(f)
-        rot = int(index.data(ROLE_ROTATE) or 0)
-        rot_w = 70 if rot else 0
-        info_w = min(INFO_COL_WIDTH, max(0, r.width() - NUMBER_COL_WIDTH - rot_w - 120))
-        name_rect = QRect(r.left() + NUMBER_COL_WIDTH, r.top(),
-                          r.width() - NUMBER_COL_WIDTH - rot_w - info_w - 12, r.height())
-        name = Path(index.data(ROLE_PATH) or "").name
-        p.drawText(name_rect, Qt.AlignmentFlag.AlignVCenter,
-                   option.fontMetrics.elidedText(name, Qt.TextElideMode.ElideMiddle, name_rect.width()))
-        warn = index.data(ROLE_WARN) or ""
-        info = warn or index.data(ROLE_INFO) or ""
-        if info and info_w > 40:
-            p.setPen(QColor(theme.ERROR if warn else theme.SUBTEXT))
-            info_rect = QRect(r.right() - rot_w - info_w - 4, r.top(), info_w, r.height())
-            p.drawText(info_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight,
-                       option.fontMetrics.elidedText(info, Qt.TextElideMode.ElideRight, info_w))
-        if rot:
-            p.setPen(QColor(theme.NAV_SELECTED))
-            p.drawText(QRect(r.right() - rot_w, r.top(), rot_w - 8, r.height()),
-                       Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, f"↻{rot}°")
-        if option.state & QStyle.StateFlag.State_HasFocus:
-            p.setPen(QColor(theme.TEXT))
-            p.drawRect(r.adjusted(1, 1, -2, -2))
-        p.restore()
-
-
-class EvidenceList(QListWidget):
-    """ドラッグで並べ替えられるファイルの一覧。
-
-    移植元の DraggableListWidget と同じく、ドロップでは元の項目を取り出して差し込み直す
-    （Qt 標準の移動に任せると項目が作り直され、付けた印が消えることがあるため）。
-    受け付けたドロップは IgnoreAction にする（MoveAction だとドラッグ元の後始末で
-    移動済みの行が消える）。
-    """
-
-    reordered = pyqtSignal()
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
-        self.setDefaultDropAction(Qt.DropAction.MoveAction)
-        self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
-        self.setDropIndicatorShown(True)
-        self.setItemDelegate(_RowDelegate(self))
-
-    def dropEvent(self, event):  # noqa: N802
-        if event.source() is not self:
-            event.ignore()   # 外からのドロップは画面全体で受ける
-            return
-        selected = self.selectedItems()
-        if not selected:
-            event.ignore()
-            return
-        drop_item = self.itemAt(event.position().toPoint())
-        if drop_item is None:
-            drop_row = self.count()
-        else:
-            drop_row = self.row(drop_item)
-            if self.dropIndicatorPosition() == QAbstractItemView.DropIndicatorPosition.BelowItem:
-                drop_row += 1
-        self.move_rows(sorted(self.row(it) for it in selected), drop_row)
-        event.setDropAction(Qt.DropAction.IgnoreAction)
-        event.accept()
-
-    def move_rows(self, rows: list[int], drop_row: int) -> None:
-        """rows（昇順）の行を drop_row の位置へまとめて移す。"""
-        shift = sum(1 for r in rows if r < drop_row)
-        taken = [self.takeItem(r) for r in sorted(rows, reverse=True)]
-        taken.reverse()
-        target = max(0, min(drop_row - shift, self.count()))
-        for i, it in enumerate(taken):
-            self.insertItem(target + i, it)
-        self.clearSelection()
-        for it in taken:
-            it.setSelected(True)
-        if taken:
-            self.setCurrentItem(taken[0], QItemSelectionModel.SelectionFlag.NoUpdate)
-        self.reordered.emit()
-
-    def entries(self) -> list[dict]:
-        return [{"path": self.item(i).data(ROLE_PATH),
-                 "branch": bool(self.item(i).data(ROLE_BRANCH)),
-                 "rotate": int(self.item(i).data(ROLE_ROTATE) or 0)}
-                for i in range(self.count())]
-
-    def ids(self) -> list[int]:
-        return [self.item(i).data(ROLE_ID) for i in range(self.count())]
-
-    def paintEvent(self, e):  # noqa: N802
-        super().paintEvent(e)
-        if self.count() == 0:   # 空のときは、何をすればよいかを出す（レビュー N9）
-            p = QPainter(self.viewport())
-            p.setPen(QColor(theme.SUBTEXT))
-            p.drawText(self.viewport().rect().adjusted(16, 16, -16, -16),
-                       Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, EMPTY_TEXT)
-            p.end()
+    return f"番号が変わった証拠：{len(changes)}件（{shown}{and_more(len(changes), MAX_CHANGES_SHOWN, ' ')}）"
 
 
 class StampPage(Page):
@@ -196,13 +59,19 @@ class StampPage(Page):
         self._number_changes = ""
         self._plan_error = ""
 
+        self._tips: dict[QPushButton, str] = {}   # 一覧を変えるボタンと、鍵がかかっていないときの説明
+
+        def button(text: str, layout, clicked, tip: str = "") -> QPushButton:
+            b = QPushButton(text)
+            b.clicked.connect(clicked)
+            b.setToolTip(tip)
+            layout.addWidget(b)
+            self._tips[b] = tip
+            return b
+
         top = QHBoxLayout()
-        self.add_folder_button = QPushButton("フォルダを追加")
-        self.add_folder_button.clicked.connect(self._add_folder)
-        self.add_button = QPushButton("ファイルを追加")
-        self.add_button.clicked.connect(self._add_files)
-        top.addWidget(self.add_button)          # よく使う「ファイルを追加」を先に（Opu 2026-12-10）
-        top.addWidget(self.add_folder_button)
+        self.add_button = button("ファイルを追加", top, self._add_files)   # よく使う方を先に（Opu 2026-12-10）
+        self.add_folder_button = button("フォルダを追加", top, self._add_folder)
         self.count_label = sub_label()
         top.addWidget(self.count_label, 1)
         self.body.addLayout(top)
@@ -221,28 +90,16 @@ class StampPage(Page):
 
         buttons = QVBoxLayout()
         buttons.setSpacing(4)
-        self.up_button = QPushButton("↑ 上へ")
-        self.down_button = QPushButton("↓ 下へ")
-        self.branch_button = QPushButton("枝番にする")
-        self.branch_button.setToolTip("選んだファイルを、直前のファイルと同じ番号の枝番にします。")
-        self.unbranch_button = QPushButton("枝番を解除")
-        self.rotate_button = QPushButton("↻ 右90°")
-        self.rotate_button.setToolTip("選んだファイルを右に90度回します。4回で元に戻ります。\n"
-                                      "回転は書き出すときに反映し、元のファイルは変更しません。")
-        self.remove_button = QPushButton("一覧から外す")
-        self.remove_button.setToolTip("一覧から外すだけで、ファイルは削除しません。")
-        self.split_button = QPushButton("分割する")
-        self.split_button.setToolTip("選んだ1件（スキャンした束など）を、証拠ごとのPDFに分けます。")
-        self.redact_button = QPushButton("墨消しする")
-        self.redact_button.setToolTip("選んだ1件の、見せたくない部分を黒く塗りつぶします。")
-        for b, fn in ((self.up_button, lambda: self._move(-1)),
-                      (self.down_button, lambda: self._move(1)),
-                      (self.branch_button, lambda: self._set_branch(True)),
-                      (self.unbranch_button, lambda: self._set_branch(False)),
-                      (self.rotate_button, self._rotate),
-                      (self.remove_button, self._remove)):
-            b.clicked.connect(fn)
-            buttons.addWidget(b)
+        self.up_button = button("↑ 上へ", buttons, lambda: self._move(-1))
+        self.down_button = button("↓ 下へ", buttons, lambda: self._move(1))
+        self.branch_button = button("枝番にする", buttons, lambda: self._set_branch(True),
+                                    "選んだファイルを、直前のファイルと同じ番号の枝番にします。")
+        self.unbranch_button = button("枝番を解除", buttons, lambda: self._set_branch(False))
+        self.rotate_button = button("↻ 右90°", buttons, self._rotate,
+                                    "選んだファイルを右に90度回します。4回で元に戻ります。\n"
+                                    "回転は書き出すときに反映し、元のファイルは変更しません。")
+        self.remove_button = button("一覧から外す", buttons, self._remove,
+                                    "一覧から外すだけで、ファイルは削除しません。")
         # 分割・墨消しは別の画面へ寄り道する機能。線で区切り、薄い青で、あることが分かるようにする
         line = QFrame()
         line.setFrameShape(QFrame.Shape.HLine)
@@ -251,12 +108,12 @@ class StampPage(Page):
         buttons.addSpacing(6)
         buttons.addWidget(line)
         buttons.addSpacing(6)
+        self.split_button = button("分割する", buttons, lambda: self._detour("split"),
+                                   "選んだ1件（スキャンした束など）を、証拠ごとのPDFに分けます。")
+        self.redact_button = button("墨消しする", buttons, lambda: self._detour("redact"),
+                                    "選んだ1件の、見せたくない部分を黒く塗りつぶします。")
         for b in (self.split_button, self.redact_button):
             b.setProperty("role", "detour")
-        self.split_button.clicked.connect(lambda: self._detour("split"))
-        self.redact_button.clicked.connect(lambda: self._detour("redact"))
-        buttons.addWidget(self.split_button)
-        buttons.addWidget(self.redact_button)
         buttons.addStretch(1)
         mid.addLayout(buttons)
 
@@ -358,33 +215,12 @@ class StampPage(Page):
 
     # --- 一覧の表示（証拠一覧から描く） ---
     def _sync_from_set(self) -> None:
-        """証拠一覧の中身で表示を作り直す。選んでいた行は id で選び直す。"""
+        """証拠一覧の中身で表示を作り直す。"""
         if self._syncing:
             return
         self._syncing = True
         try:
-            selected = {it.data(ROLE_ID) for it in self.list.selectedItems()}
-            current = self.list.currentItem().data(ROLE_ID) if self.list.currentItem() else None
-            self.list.clear()
-            for e in self.evidence.entries:
-                it = QListWidgetItem()
-                it.setData(ROLE_ID, e.id)
-                it.setData(ROLE_PATH, e.current)
-                it.setData(ROLE_BRANCH, e.branch)
-                it.setData(ROLE_ROTATE, e.rotate)
-                info = f"{e.pages}ページ" + ("" if e.state == es.STATE_PLAIN else f"・{e.state}")
-                it.setData(ROLE_INFO, info)
-                tip = [e.current]
-                if e.redacted:
-                    tip.append(f"墨消し前：{e.origin}")
-                if e.split_from:
-                    tip.append(f"分割の元：{Path(e.split_from.source.current).name}")
-                it.setToolTip("\n".join(tip))
-                self.list.addItem(it)
-                if e.id in selected:
-                    it.setSelected(True)
-                if e.id == current:
-                    self.list.setCurrentItem(it, QItemSelectionModel.SelectionFlag.NoUpdate)
+            self.list.show_entries(self.evidence.entries)
         finally:
             self._syncing = False
         self._renumber()
@@ -405,34 +241,17 @@ class StampPage(Page):
 
     def _update_controls(self) -> None:
         locked = self.evidence.locked
-        busy = self.runner is not None and self.runner.busy
-        self.list.setDragDropMode(QAbstractItemView.DragDropMode.NoDragDrop if locked or busy
-                                  else QAbstractItemView.DragDropMode.InternalMove)
-        has = self.list.count() > 0
-        sel = len(self.list.selectedItems())
-        for b in (self.up_button, self.down_button, self.branch_button, self.unbranch_button,
-                  self.rotate_button, self.remove_button):
-            b.setEnabled(has and not locked and not busy)
+        free = not locked and not (self.runner is not None and self.runner.busy)
+        mode = QAbstractItemView.DragDropMode
+        self.list.setDragDropMode(mode.InternalMove if free else mode.NoDragDrop)
+        for b, tip in self._tips.items():
+            b.setEnabled(free and self.list.count() > 0)
+            b.setToolTip(LOCK_TIP if locked else tip)
         for b in (self.split_button, self.redact_button):
-            b.setEnabled(sel == 1 and not locked and not busy)
+            b.setEnabled(free and len(self.list.selectedItems()) == 1)
         for b in (self.add_folder_button, self.add_button):
-            b.setEnabled(not locked and not busy)
-        self.settings_box.setEnabled(not locked and not busy)
-        for b in (self.up_button, self.down_button, self.branch_button, self.unbranch_button,
-                  self.rotate_button, self.remove_button, self.split_button, self.redact_button,
-                  self.add_folder_button, self.add_button):
-            if locked:
-                b.setToolTip(LOCK_TIP)
-        if not locked:
-            self.split_button.setToolTip("選んだ1件（スキャンした束など）を、証拠ごとのPDFに分けます。")
-            self.redact_button.setToolTip("選んだ1件の、見せたくない部分を黒く塗りつぶします。")
-            self.remove_button.setToolTip("一覧から外すだけで、ファイルは削除しません。")
-            self.branch_button.setToolTip("選んだファイルを、直前のファイルと同じ番号の枝番にします。")
-            for b in (self.up_button, self.down_button, self.unbranch_button, self.add_folder_button,
-                      self.add_button):
-                b.setToolTip("")
-            self.rotate_button.setToolTip("選んだファイルを右に90度回します。4回で元に戻ります。\n"
-                                          "回転は書き出すときに反映し、元のファイルは変更しません。")
+            b.setEnabled(free)
+        self.settings_box.setEnabled(free)
         self.run_button.setText("番号付与を解除" if locked else self.RUN_LABEL)
 
     def _update_banner(self) -> None:
@@ -493,10 +312,8 @@ class StampPage(Page):
                 self.list.setCurrentRow(first)
         lines = []
         if rep.skipped:
-            lines += [f"・{n}：{r}" for n, r in rep.skipped[:MAX_ERRORS_SHOWN]]
-            if len(rep.skipped) > MAX_ERRORS_SHOWN:
-                lines.append(f"…ほか{len(rep.skipped) - MAX_ERRORS_SHOWN}件")
-            lines.insert(0, f"{len(rep.skipped)}件は入れていません：")
+            lines.append(f"{len(rep.skipped)}件は入れていません：")
+            lines += bullets(rep.skipped)
         if rep.from_workspace:
             lines.append("前回の作業の出力（…_書証準備 の中）から入れました。元の束と両方を入れていないか確かめてください。")
         if lines:
@@ -529,14 +346,8 @@ class StampPage(Page):
         self.add_folder(folder)
 
     # --- 一覧の操作 ---
-    def _selected_rows(self) -> list[int]:
-        return sorted(self.list.row(it) for it in self.list.selectedItems())
-
-    def _selected_ids(self) -> list[int]:
-        return [self.list.item(r).data(ROLE_ID) for r in self._selected_rows()]
-
     def _move(self, delta: int) -> None:
-        rows = self._selected_rows()
+        rows = self.list.selected_rows()
         if not rows:
             return
         if delta < 0 and rows[0] > 0:
@@ -545,10 +356,10 @@ class StampPage(Page):
             self.list.move_rows(rows, rows[-1] + 2)
 
     def _set_branch(self, on: bool) -> None:
-        self._guarded(lambda: self.evidence.set_branch(self._selected_ids(), on))
+        self._guarded(lambda: self.evidence.set_branch(self.list.selected_ids(), on))
 
     def _rotate(self) -> None:
-        ids = self._selected_ids()
+        ids = self.list.selected_ids()
         if len(ids) != 1:
             # 複数を一度に回すと、見えないまま向きが変わるので1件ずつに限る（移植元と同じ）
             self.show_error("回転は1件ずつ行ってください。")
@@ -556,7 +367,7 @@ class StampPage(Page):
         self._guarded(lambda: self.evidence.rotate(ids[0]))
 
     def _remove(self) -> None:
-        ids = self._selected_ids()
+        ids = self.list.selected_ids()
         drafts = [e for e in self.evidence.drafts() if e.id in ids]
         if drafts:
             ans = QMessageBox.question(self, self.TITLE, "書き出していない作業がある証拠を外すと、その作業は消えます。外しますか？\n"
@@ -573,7 +384,7 @@ class StampPage(Page):
             self.show_error(str(exc))
 
     def _detour(self, kind: str) -> None:
-        ids = self._selected_ids()
+        ids = self.list.selected_ids()
         if len(ids) != 1 or self.evidence.locked:
             return
         e = self.evidence.get(ids[0])
@@ -620,18 +431,8 @@ class StampPage(Page):
         return {i: Path(p["out_name"]).stem for i, p in zip(self.list.ids(), plan)}
 
     def select_ids(self, ids) -> None:
-        """id の行を選ぶ（寄り道から戻ったとき、結果の行を選んでプレビューを出す）。"""
-        ids = set(ids)
-        self.list.clearSelection()
-        first = None
-        for i in range(self.list.count()):
-            it = self.list.item(i)
-            if it.data(ROLE_ID) in ids:
-                it.setSelected(True)
-                first = first or it
-        if first is not None:
-            self.list.setCurrentItem(first, QItemSelectionModel.SelectionFlag.NoUpdate)
-            self.list.scrollToItem(first)
+        """寄り道から戻ったとき、結果の行を選んでプレビューを出す。"""
+        self.list.select_ids(ids)
         self._on_selection()
 
     def note_number_changes(self, before: dict[int, str]) -> None:
@@ -706,7 +507,7 @@ class StampPage(Page):
             self._apply_lock()
 
     def _update_preview(self) -> None:
-        rows = self._selected_rows()
+        rows = self.list.selected_rows()
         row = rows[0] if rows else self.list.currentRow()
         it = self.list.item(row) if row >= 0 else None
         if it is None:
@@ -730,16 +531,13 @@ class StampPage(Page):
 
     # --- 実行 ---
     def can_run(self) -> bool:
-        if not hasattr(self, "evidence"):
-            return False
         if self.evidence.locked:
             return True   # 「番号付与を解除」
         return self.list.count() > 0 and not self._plan_error
 
     def refresh(self) -> None:
         super().refresh()
-        if hasattr(self, "settings_box"):
-            self._update_controls()
+        self._update_controls()
 
     def has_unsaved(self) -> bool:
         return self.evidence.has_unsaved()
@@ -787,7 +585,7 @@ class StampPage(Page):
             box.setIcon(QMessageBox.Icon.Warning)
             box.setText("次の証拠に、書き出していない作業があります。このまま番号を付けると、"
                         "描いた墨消しの範囲や区切りはどの出力にも入りません。\n\n"
-                        + "\n".join(f"・{e.name()}：{e.draft.describe()}" for e in drafts[:MAX_ERRORS_SHOWN]))
+                        + "\n".join(f"・{e.name()}：{e.draft.describe()}" for e in drafts[:MAX_ROWS_SHOWN]))
             box.addButton("戻って書き出す", QMessageBox.ButtonRole.RejectRole)
             discard = box.addButton("作業を捨てて番号を付ける", QMessageBox.ButtonRole.DestructiveRole)
             box.exec()
@@ -797,14 +595,14 @@ class StampPage(Page):
         changed = self.evidence.changed_outside()
         if changed:
             self.show_error("一覧に入れた後で、次のPDFが外で変わりました。一覧から外して入れ直してください。\n"
-                            + "\n".join(f"・{e.name()}：{why}" for e, why in changed[:MAX_ERRORS_SHOWN]))
+                            + "\n".join(f"・{e.name()}：{why}" for e, why in changed[:MAX_ROWS_SHOWN]))
             return False
         many = self.evidence.many_pages()
         if many:
             ans = QMessageBox.question(
                 self, self.TITLE,
                 f"{es.MANY_PAGES}ページ以上の証拠があります。分割しないまま、1つの番号を付けますか？\n"
-                + "\n".join(f"・{e.name()}（{e.pages}ページ）" for e in many[:MAX_ERRORS_SHOWN]))
+                + "\n".join(f"・{e.name()}（{e.pages}ページ）" for e in many[:MAX_ROWS_SHOWN]))
             if ans != QMessageBox.StandardButton.Yes:
                 return False
         return True
@@ -814,12 +612,9 @@ class StampPage(Page):
         verb = "番号を付けました" if self.print_check.isChecked() else "ファイル名を番号にそろえました（印字なし）"
         if failed or self.evidence.revision != self._run_revision:
             # 一部でも書き出せなかったら、欠けた一式で先へ進ませない（レビュー M3）
-            lines = [f"・{f['src']}：{f['error']}" for f in failed[:MAX_ERRORS_SHOWN]]
-            if len(failed) > MAX_ERRORS_SHOWN:
-                lines.append(f"…ほか{len(failed) - MAX_ERRORS_SHOWN}件")
             self.show_result(f"{ok}件に{verb}が、一式はそろっていません。出力先：{res['output_dir']}")
             self.show_error(f"{len(failed)}件は書き出せませんでした。直してから、もう一度「番号を付ける」を押してください：\n"
-                            + "\n".join(lines))
+                            + "\n".join(bullets([(f["src"], f["error"]) for f in failed])))
             return
         before = dict(self.evidence.stamp.numbers) if self.evidence.stamp else {}
         out = Path(res["output_dir"])
@@ -843,15 +638,10 @@ class StampPage(Page):
 
 def render_preview(path: str, rotate: int, label: str, font_size: int, color: str) -> QPixmap:
     """1ページ目の縮小表示に、番号の入る位置を重ねる（目安。実際の刻印は core/stamp.py）。"""
-    gen = split.iter_thumbnails(path, PREVIEW_WIDTH)
-    try:
-        _i, w, h, stride, data = next(gen)
-    finally:
-        gen.close()   # 2ページ目以降は描かずにPDFを閉じる
+    w, h, stride, data = split.first_thumbnail(path, PREVIEW_WIDTH)
     page_w_pt = split.inspect_pdf(path)[0][0]
     zoom = w / page_w_pt if page_w_pt else 1.0
-    img = QImage(data, w, h, stride, QImage.Format.Format_RGB888).copy()
-    pm = QPixmap.fromImage(img)
+    pm = QPixmap.fromImage(rgb_image(w, h, stride, data))
     if rotate:
         pm = pm.transformed(QTransform().rotate(rotate))
     if pm.width() > PREVIEW_WIDTH:
