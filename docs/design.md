@@ -62,7 +62,13 @@ src/ltl_prep/
     split.py
     ocr.py         # ローカルOCR（onnxruntime＋PP-OCRv6 small。共通モジュール）
     stamp.py
-    schedule.py    # 号証の収集・画像化・指示文・返答の検証・和暦・xlsx出力
+    schedule.py    # 号証の収集・画像化・指示文・返答の検証・xlsx出力
+    schedule_local.py # 証拠説明書の下書きの推定（AIなし）
+    page_lines.py  # ページから文字の行を取り出す（テキスト層かOCR）
+    ocr_text.py    # 読み取った文字を整える（OCRの字の直し）
+    dates.py       # 日付を探す・和暦に直す
+    pdf_open.py    # PDFを開いて扱えるか確かめる（共通）
+    pdf_active.py  # JavaScript・自動の動作を見つける・消す
     rename.py
     kosho.py       # 号証番号の解析（Filename の core.py から）
     rename_input.py  # 貼り付け・証拠説明書ファイル（xlsx/csv/docx）の読み取り
@@ -82,6 +88,10 @@ src/ltl_prep/
     worker.py      # 別スレッドでの処理実行（同時に1件）
     thumbs.py      # PDFページの縮小表示（分割の画面）
     preview.py     # PDFのプレビュー欄（証拠説明書の画面。表との境界は GripSplitter で動かせ、幅の割合を覚える。既定45%）
+    evidence_list.py  # 証拠一覧の行の表示と並べ替え
+    evidence_table.py # 証拠説明書の表（行の出し入れ・黄色の印・枝番のまとめ）
+    send_confirm.py   # AIに送る前の確認の窓
+    redact_canvas.py  # 墨消しを描くページと拡大の枠
     settings_store.py # 秘密でない設定（送り先・モデル名）
     pages/         # 4機能＋設定の画面（base.py が共通の枠）
 tests/

@@ -17,7 +17,7 @@ from PyQt6.QtWidgets import QHBoxLayout, QLabel, QMessageBox, QPushButton, QSlid
 from ...core import evidence_set as es
 from ...core import split
 from ..thumbs import RENDER_WIDTH, PageGrid
-from ..widgets import NoteBox, sub_label
+from ..widgets import and_more, NoteBox, sub_label
 from ..worker import Job
 from .base import Page
 
@@ -29,10 +29,8 @@ def describe_ranges(ranges: list[tuple[int, int]]) -> str:
     def one(a: int, b: int) -> str:
         return f"{a + 1}" if a == b else f"{a + 1}〜{b + 1}"
     shown = " / ".join(one(a, b) for a, b in ranges[:MAX_RANGES_SHOWN])
-    rest = len(ranges) - MAX_RANGES_SHOWN
-    if rest > 0:
-        shown += f" …ほか{rest}件"
-    return f"{len(ranges)}個のファイルに分けます：{shown}（ページ）"
+    more = and_more(len(ranges), MAX_RANGES_SHOWN, " …")
+    return f"{len(ranges)}個のファイルに分けます：{shown}{more}（ページ）"
 
 
 class SplitPage(Page):
