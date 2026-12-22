@@ -24,7 +24,7 @@ from pathlib import Path
 
 from ltl_prep.core import safepath
 from ltl_prep.core.redact import Box
-from ltl_prep.core.stamp import list_pdfs, parse_mints_number
+from ltl_prep.core.stamp import format_stamp_text, list_pdfs, parse_mints_number
 
 # ページ数がこれ以上の件は、分割し忘れの束かもしれないので番号を付ける前に1回確かめる（N6）
 MANY_PAGES = 20
@@ -138,10 +138,7 @@ def _page_count(path: str) -> int:
 
 def _name_number(path: str) -> str:
     m = parse_mints_number(Path(path).name)
-    if m is None:
-        return ""
-    prefix, main, branch = m
-    return f"{prefix}{main:03d}" + (f"-{branch}" if branch else "")
+    return format_stamp_text(*m) if m else ""
 
 
 class EvidenceSet:
@@ -197,17 +194,11 @@ class EvidenceSet:
 
     def is_current_stamp(self, folder: str) -> bool:
         """folder が今の一覧から付けた番号付きの出力か（鍵がかかっている間だけ）。"""
-        return (self.locked and self.stamp is not None and bool(folder)
-                and Path(folder).resolve() == Path(self.stamp.output_dir).resolve())
+        return self.locked and self.is_stamp_dir(folder)
 
     def is_stamp_dir(self, folder: str) -> bool:
         """folder が、この一覧から付けた番号付きの出力か（今のものでも、解除した後のものでも）。"""
         return (self.stamp is not None and bool(folder)
-                and Path(folder).resolve() == Path(self.stamp.output_dir).resolve())
-
-    def is_old_stamp(self, folder: str) -> bool:
-        """folder が、解除した後の（古い）番号付きの出力か。"""
-        return (self.stamp is not None and not self.locked and bool(folder)
                 and Path(folder).resolve() == Path(self.stamp.output_dir).resolve())
 
     # --- 足す ---

@@ -57,20 +57,11 @@ PAPER_SCAN_REMARK = "紙を電子化"   # 紙をスキャンしたPDFの備考
 
 
 def _label_and_key(stem: str):
-    parsed = parse_cell(stem)
-    if isinstance(parsed, Kosho):
-        label = f"{parsed.seibetsu}{parsed.kigou}{parsed.number:03d}"
-        if parsed.branch is not None:
-            label += f"-{parsed.branch}"
-        key = (0, _SEIBETSU_ORDER[parsed.seibetsu], parsed.kigou, parsed.number, parsed.branch or 0)
-        return label, key
-    if isinstance(parsed, KoshoRange):
-        label = f"{parsed.seibetsu}{parsed.kigou}{parsed.number:03d}-{parsed.lo}~"
-        if parsed.hi is not None:
-            label += str(parsed.hi)
-        key = (0, _SEIBETSU_ORDER[parsed.seibetsu], parsed.kigou, parsed.number, parsed.lo)
-        return label, key
-    return "", (1, stem)
+    k = parse_cell(stem)
+    if k is None:
+        return "", (1, stem)
+    branch = k.lo if isinstance(k, KoshoRange) else k.branch or 0
+    return k.code(), (0, _SEIBETSU_ORDER[k.seibetsu], k.kigou, k.number, branch)
 
 
 def collect_items(folder: str) -> list[EvidenceItem]:
@@ -149,7 +140,7 @@ def merge_branches(items: list[EvidenceItem]) -> tuple[EvidenceItem, set[str]]:
     parts = sorted(items, key=lambda it: parse_kosho(it.evidence_number).branch)
     first = parse_kosho(parts[0].evidence_number)
     last = parse_kosho(parts[-1].evidence_number)
-    label = f"{first.seibetsu}{first.kigou}{first.number:03d}-{first.branch}~{last.branch}"
+    label = f"{first.code()}~{last.branch}"
     merged = EvidenceItem(path=parts[0].path, evidence_number=label, sort_key=parts[0].sort_key,
                           parts=list(parts))
     differ: set[str] = set()
