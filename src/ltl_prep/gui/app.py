@@ -10,7 +10,7 @@ import sys
 from PyQt6.QtGui import QFont, QFontDatabase
 from PyQt6.QtWidgets import QApplication, QMessageBox
 
-from . import theme
+from . import error_details, theme
 from .main_window import APP_TITLE, MainWindow
 
 
@@ -28,6 +28,19 @@ def _pick_font() -> QFont:
 _in_hook = False
 
 
+def _error_box(exc: BaseException) -> QMessageBox:
+    """想定外のエラーのお知らせ。「詳細をコピー」を押しても閉じない。"""
+    text = error_details.unexpected_text(exc)
+    box = QMessageBox(QMessageBox.Icon.Warning, APP_TITLE,
+                      f"{text}。\n直前の操作は完了していない可能性があります。入力した内容は残っています。",
+                      QMessageBox.StandardButton.Ok)
+    button = box.addButton(error_details.COPY_LABEL, QMessageBox.ButtonRole.ActionRole)
+    button.setToolTip(error_details.COPY_TIP)
+    button.clicked.disconnect()   # 押すと閉じる、という元の動きを外す
+    button.clicked.connect(lambda: error_details.copy(text, button))
+    return box
+
+
 def _excepthook(exc_type, exc, tb) -> None:
     """画面側の処理で想定外の例外が出ても、アプリを止めずに知らせる。
 
@@ -41,9 +54,7 @@ def _excepthook(exc_type, exc, tb) -> None:
     _in_hook = True
     try:
         if QApplication.instance() is not None:
-            QMessageBox.warning(None, APP_TITLE,
-                                f"予期しないエラーが発生しました（{exc_type.__name__}）。\n"
-                                "直前の操作は完了していない可能性があります。入力した内容は残っています。")
+            _error_box(exc.with_traceback(tb)).exec()
     except Exception:  # noqa: BLE001 — 知らせる処理で落ちないように
         pass
     finally:

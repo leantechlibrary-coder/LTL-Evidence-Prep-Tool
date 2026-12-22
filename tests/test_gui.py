@@ -1611,7 +1611,7 @@ def test_excepthook_keeps_app_running(app, monkeypatch):
     """画面側の想定外の例外は知らせるだけで、プロセスを止めない（レビュー H4・M2）。"""
     from ltl_prep.gui import app as app_mod
     shown = []
-    monkeypatch.setattr(app_mod.QMessageBox, "warning", lambda *a, **k: shown.append(a[2]))
+    monkeypatch.setattr(app_mod.QMessageBox, "exec", lambda box: shown.append(box.text()))
     try:
         raise ValueError("boom")
     except ValueError as e:
