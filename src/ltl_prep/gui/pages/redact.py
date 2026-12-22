@@ -122,7 +122,8 @@ class RedactPage(Page):
                         (QKeySequence.StandardKey.ZoomOut, self.zoom_out), ("Ctrl+0", self.fit_width),
                         (QKeySequence.StandardKey.Undo, self.undo), (Qt.Key.Key_PageDown, self.next_page),
                         (Qt.Key.Key_PageUp, self.previous_page)):
-            QShortcut(QKeySequence(key), self, activated=fn)
+            # StandardKey はそのまま渡す（QKeySequence に包むと、2つ目以降のキーの組み合わせが効かなくなる）
+            QShortcut(key if isinstance(key, QKeySequence.StandardKey) else QKeySequence(key), self, activated=fn)
         QShortcut(QKeySequence(Qt.Key.Key_Delete), self.canvas, activated=self.remove_selected)
 
         self._update_buttons()

@@ -108,7 +108,7 @@ class _Planner:
         self.pdfs = scan_pdfs_all(folder)
         self.used: set[tuple] = set()            # 行と結び付いた号証
         self._rows: set = set()                  # もう出てきた行の号証
-        self._new_names: set[str] = set()        # もう使う出力名（大文字・小文字は区別しない）
+        self._new_names: dict[str, str] = {}     # もう使う出力名（大文字・小文字は区別しない）→ 元のPDF
 
     def plan(self, num_cell: str, hyoumoku: str) -> Plan | None:
         """1行の計画。号証として読めない行は None。"""
@@ -133,7 +133,8 @@ class _Planner:
             return Plan(STATUS_COLLISION, kosho, hyoumoku, None, f"同じ号証のPDFが複数: {names}", None)
         path = entries[0][1]
         new_name = build_filename(kosho, hyoumoku)
-        status = STATUS_RENAME if _first_time(self._new_names, new_name.lower()) else STATUS_COLLISION
+        owner = self._new_names.setdefault(new_name.lower(), path)   # この名前を先に取ったPDF
+        status = STATUS_RENAME if owner == path else STATUS_COLLISION
         return Plan(status, kosho, hyoumoku, path, os.path.basename(path), new_name)
 
     def _branches(self, kr: KoshoRange) -> tuple[list[tuple], list[int]]:
@@ -172,8 +173,9 @@ class _Planner:
         self.used.update(keys)
         paths = [self.pdfs[k][0][1] for k in keys]
         new_name = build_range_filename(kr, hyoumoku)
-        if not _first_time(self._new_names, new_name.lower()):
+        if new_name.lower() in self._new_names:
             return Plan(STATUS_COLLISION, None, hyoumoku, None, _names(paths), new_name)
+        self._new_names[new_name.lower()] = paths[0]
         return Plan(STATUS_MERGE, None, hyoumoku, None, _names(paths), new_name, source_paths=paths)
 
     def leftovers(self) -> list[Plan]:

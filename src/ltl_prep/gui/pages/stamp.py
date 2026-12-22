@@ -244,13 +244,12 @@ class StampPage(Page):
         free = not locked and not (self.runner is not None and self.runner.busy)
         mode = QAbstractItemView.DragDropMode
         self.list.setDragDropMode(mode.InternalMove if free else mode.NoDragDrop)
+        adding = (self.add_folder_button, self.add_button)
         for b, tip in self._tips.items():
-            b.setEnabled(free and self.list.count() > 0)
+            b.setEnabled(free and (b in adding or self.list.count() > 0))
             b.setToolTip(LOCK_TIP if locked else tip)
         for b in (self.split_button, self.redact_button):
             b.setEnabled(free and len(self.list.selectedItems()) == 1)
-        for b in (self.add_folder_button, self.add_button):
-            b.setEnabled(free)
         self.settings_box.setEnabled(free)
         self.run_button.setText("番号付与を解除" if locked else self.RUN_LABEL)
 

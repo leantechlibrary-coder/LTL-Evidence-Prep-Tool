@@ -437,3 +437,10 @@ def test_schedule_merged_row_merges_in_rename(branch_dir, tmp_path):
     plans = rename.build_plan(str(branch_dir), RI.read_records(str(x)))
     assert [(p.status, p.new_name) for p in plans if p.status == rename.STATUS_MERGE] == \
         [(rename.STATUS_MERGE, "甲001-1~2 診断書.pdf")]
+
+
+def test_one_item_range_then_same_number_uses_the_same_pdf(tmp_path):
+    """1件だけの範囲（甲1-1~1）と同じ番号の行は、元のPDFが同じなので「衝突」にしない（整理の前と同じ）。"""
+    pymupdf.open().new_page().parent.save(str(tmp_path / "甲001-1.pdf"))
+    plans = rename.build_plan(str(tmp_path), [("甲1-1~1", "写真"), ("甲1-1", "写真")])
+    assert [p.status for p in plans] == [rename.STATUS_MERGE, rename.STATUS_RENAME]

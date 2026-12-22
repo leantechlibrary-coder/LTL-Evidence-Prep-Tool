@@ -1909,3 +1909,30 @@ def test_stamp_add_file_comes_first_and_detour_buttons_stand_out(win):
     top = page.body.itemAt(0).layout()
     assert top.itemAt(0).widget() is page.add_button
     assert page.split_button.property("role") == "detour" and page.redact_button.property("role") == "detour"
+
+
+def test_redact_page_shortcuts_keep_every_standard_key(win):
+    """元に戻す・拡大・縮小は、標準のキーの組み合わせがすべて効く（1つ目だけにならない）。"""
+    from PyQt6.QtGui import QKeySequence, QShortcut
+    keys = [s.keys() for s in win.pages["redact"].findChildren(QShortcut)]
+    for std in (QKeySequence.StandardKey.Undo, QKeySequence.StandardKey.ZoomIn, QKeySequence.StandardKey.ZoomOut):
+        assert QKeySequence.keyBindings(std) in keys
+
+
+def test_stamp_page_refresh_never_turns_off_add_buttons(win):
+    """一覧が空のとき、描き直しで「追加」のボタンが一瞬も使えなくならない（キーボードの位置が飛ばない）。"""
+    from PyQt6.QtCore import QEvent, QObject
+
+    class Watch(QObject):
+        changes = 0
+
+        def eventFilter(self, _obj, event):
+            self.changes += event.type() == QEvent.Type.EnabledChange
+            return False
+
+    page = win.pages["stamp"]
+    page.refresh()
+    watch = Watch()
+    page.add_folder_button.installEventFilter(watch)
+    page.refresh()
+    assert watch.changes == 0
