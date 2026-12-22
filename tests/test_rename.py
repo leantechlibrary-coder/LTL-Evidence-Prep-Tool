@@ -301,6 +301,63 @@ def test_pdf_extras_and_strip_metadata(tmp_path):
         assert out.embfile_count() == 1 and out[0].first_annot is not None
 
 
+def _strip_one(tmp_path, doc) -> tuple[str, str]:
+    """1件のPDFを「作成者などの情報を消す」で書き出す。戻り値は（元, 書き出したもの）のパス。"""
+    src_dir = tmp_path / "src"; src_dir.mkdir()
+    path = str(src_dir / "甲001.pdf")
+    doc.save(path); doc.close()
+    results, out_dir = rename.execute(rename.build_plan(str(src_dir), [("甲1", "契約書")]), str(src_dir),
+                                      strip_metadata=True)
+    assert results[0][1]
+    return path, os.path.join(out_dir, "甲001 契約書.pdf")
+
+
+def _everything(path) -> str:
+    """PDFの全オブジェクトの中身をつないだもの。"""
+    with pymupdf.open(path) as doc:
+        return "".join(doc.xref_object(x) + ((doc.xref_stream(x) or b"").decode("latin-1") if doc.xref_is_stream(x)
+                                             else "") for x in range(1, doc.xref_length()))
+
+
+@pytest.mark.parametrize("where", ["info", "page", "pieceinfo"])
+def test_hidden_author_info_is_found_and_removed(tmp_path, where):
+    """文書の決まった欄（作成者・タイトル）以外に書かれた情報も、知らせて消す。"""
+    doc = pymupdf.open()
+    page = doc.new_page()
+    x = doc.get_new_xref()
+    if where == "info":   # Word などが書く会社名の欄
+        doc.update_object(x, "<</Author()/Company(OFFICENAME)>>")
+        doc.xref_set_key(-1, "Info", f"{x} 0 R")
+    elif where == "page":
+        doc.update_object(x, "<</Type/Metadata/Subtype/XML>>")
+        doc.update_stream(x, b"<x>OFFICENAME</x>")
+        doc.xref_set_key(page.xref, "Metadata", f"{x} 0 R")
+    else:
+        doc.update_object(x, "<</App<</Private(OFFICENAME)>>>>")
+        doc.xref_set_key(page.xref, "PieceInfo", f"{x} 0 R")
+    src, out = _strip_one(tmp_path, doc)
+    assert rename.pdf_extras(src) == ["作成者などの情報"] and "OFFICENAME" in _everything(src)
+    assert rename.pdf_extras(out) == [] and "OFFICENAME" not in _everything(out)
+
+
+def test_dates_and_producer_alone_are_not_author_info(tmp_path):
+    doc = pymupdf.open(); doc.new_page()
+    doc.set_metadata({"producer": "Scanner", "creationDate": "D:20240101000000"})
+    doc.save(str(tmp_path / "a.pdf")); doc.close()
+    assert rename.pdf_extras(str(tmp_path / "a.pdf")) == []
+
+
+def test_script_in_directly_written_annotation_is_removed(tmp_path):
+    """別オブジェクトにせず、ページの中に直接書かれた注釈のスクリプトも消す（注釈は残す）。"""
+    doc = pymupdf.open()
+    doc.xref_set_key(doc.new_page().xref, "Annots",
+                     "[<</Type/Annot/Subtype/Square/Rect[0 0 99 99]/A<</S/JavaScript/JS(app.alert(1))>>>>]")
+    src, out = _strip_one(tmp_path, doc)
+    assert "JavaScript・自動の動作" in rename.pdf_extras(src)
+    assert "JavaScript・自動の動作" not in rename.pdf_extras(out) and "/JavaScript" not in _everything(out)
+    assert "/Square" in _everything(out)
+
+
 def _make_pdf_with_scripts(path, indirect_names=False):
     """JavaScript・自動の動作を、あちこちに仕込んだPDF（注釈・リンク・入力欄・添付も持つ）。"""
     doc = pymupdf.open()

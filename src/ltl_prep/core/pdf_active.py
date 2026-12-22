@@ -30,6 +30,7 @@ def active_content(doc) -> list[tuple[int, str]]:
     - 文書の /Names の /JavaScript（開いたときに読み込まれるスクリプト）
     - 文書を開いたときの /OpenAction（ページへ移動するだけのものは残す）
     - リンクなどを押したときの /A・続きの /Next のうち、JavaScript と外部プログラムの起動
+    - 上のどれにも当てはまらない所に書かれた JavaScript と外部プログラムの起動（キーは ""）
     ページ・注釈・添付ファイルそのものには触らない。
     """
     found: list[tuple[int, str]] = []
@@ -39,6 +40,8 @@ def active_content(doc) -> list[tuple[int, str]]:
             keys = doc.xref_get_keys(xref)
         except Exception:  # noqa: BLE001 — 辞書でないもの・壊れたものは飛ばす
             continue
+        if not doc.xref_is_stream(xref) and _RISKY_ACTION.search(doc.xref_object(xref, compressed=True)):
+            found.append((xref, ""))
         for key in keys:
             if key not in ("AA", "JavaScript", "A", "Next") and not (key == "OpenAction" and xref == cat):
                 continue
@@ -64,5 +67,9 @@ def active_content(doc) -> list[tuple[int, str]]:
 def remove_active_content(doc) -> None:
     """JavaScript・自動の動作を消す（キーの値を null にする。PDFでは書いていないのと同じ扱い。
     使われなくなった中身は保存時に捨てる）。"""
-    for xref, key in active_content(doc):
-        doc.xref_set_key(xref, key, "null")
+    found = active_content(doc)
+    for xref, key in found:
+        if key:
+            doc.xref_set_key(xref, key, "null")
+    for xref in {x for x, key in found if not key}:   # 残りは、何もしない動作に置き換える
+        doc.update_object(xref, _RISKY_ACTION.sub("/S/None", doc.xref_object(xref, compressed=True)))

@@ -204,7 +204,32 @@ OUTPUT_SUFFIX = "_提出用"
 # 提出前に知らせる、PDFの見えにくい中身（レビュー M8）。証拠の改変にならないよう勝手には消さず、
 # 利用者が「作成者などの情報を消す」を選んだときだけ、作成者などの情報と JavaScript・自動の動作を消す。
 # 注釈・添付ファイルは証拠の一部なので消さない。
-_META_KEYS = ("author", "title", "subject", "keywords", "creator")
+_PLAIN_INFO = {"Producer", "CreationDate", "ModDate", "Trapped"}   # 作った人が分からないもの（知らせない）
+_OBJECT_INFO = ("Metadata", "PieceInfo")   # ページや画像ごとに付く、作成者などの情報
+
+
+def _info_keys(doc) -> list[tuple[int, str]]:
+    """作成者などの情報が書かれた所（オブジェクトの番号, キー）。会社名などの独自の欄も含む。"""
+    found = []
+    for xref in range(1, doc.xref_length()):
+        try:
+            keys = doc.xref_get_keys(xref)
+        except Exception:  # noqa: BLE001 — 辞書でないもの・壊れたものは飛ばす
+            continue
+        found += [(xref, k) for k in _OBJECT_INFO if k in keys and doc.xref_get_key(xref, k)[0] != "null"]
+    typ, value = doc.xref_get_key(-1, "Info")
+    if typ == "xref":
+        info = int(value.split()[0])
+        found += [(info, k) for k in doc.xref_get_keys(info)
+                  if k not in _PLAIN_INFO and doc.xref_get_key(info, k)[1].strip()]
+    return found
+
+
+def _remove_info(doc) -> None:
+    for xref, key in _info_keys(doc):
+        doc.xref_set_key(xref, key, "null")
+    doc.set_metadata({})
+    doc.del_xml_metadata()
 
 
 def pdf_extras(path: str) -> list[str]:
@@ -214,8 +239,7 @@ def pdf_extras(path: str) -> list[str]:
         with pymupdf.open(path) as doc:
             if doc.needs_pass or doc.is_encrypted:
                 return []
-            meta = doc.metadata or {}
-            if any((meta.get(k) or "").strip() for k in _META_KEYS) or doc.get_xml_metadata().strip():
+            if _info_keys(doc):
                 found.append("作成者などの情報")
             if doc.embfile_count():
                 found.append("添付ファイル")
@@ -231,8 +255,7 @@ def pdf_extras(path: str) -> list[str]:
 def _copy_stripped(src: str, dest) -> None:
     """作成者などの情報と JavaScript・自動の動作を消して新規保存する（ページ・注釈・添付はそのまま）。"""
     with pymupdf.open(src) as doc:
-        doc.set_metadata({})
-        doc.del_xml_metadata()
+        _remove_info(doc)
         remove_active_content(doc)
         safepath.save_pdf_new(doc, dest, garbage=1)
 
@@ -246,6 +269,7 @@ def _merge_pdfs(source_paths: list[str], dest, strip: bool = False) -> None:
             with pymupdf.open(p) as src:
                 out.insert_pdf(src)
         if strip:
+            _remove_info(out)
             remove_active_content(out)
         safepath.save_pdf_new(out, dest, garbage=3, deflate=True)
     finally:
