@@ -299,8 +299,9 @@ def test_title_largest_line_without_title_word():
 
 
 def test_title_one_misread_character():
-    lines = [_ln("領収害", 0.08, 20.0)] + _BODY
-    assert sl.guess_title(lines) == ("領収書", False)
+    for read, title in (("領収害", "領収書"), ("診断畫", "診断書")):
+        lines = [_ln(read, 0.08, 20.0)] + _BODY
+        assert sl.guess_title(lines) == (title, False)
 
 
 def test_title_uniform_text_gives_nothing():
