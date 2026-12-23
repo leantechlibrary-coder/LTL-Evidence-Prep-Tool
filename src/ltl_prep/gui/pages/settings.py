@@ -76,6 +76,25 @@ class SettingsPage(Page):
                 f"{OLD_CONFIG}\n"
                 "APIキーが含まれていることがあります。このアプリでは使わないので、不要なら削除してください。"))
 
+        self.body.addWidget(self._build_mode_box())
+        self.ai_box = self._build_ai_box()
+        self.body.addWidget(self.ai_box)
+        self.body.addWidget(self._build_form_box())
+
+        self.settings_error = error_label()
+        self.settings_error.hide()
+        self.body.addWidget(self.settings_error)
+
+        self.mode_combo.setCurrentIndex(max(self.mode_combo.findData(self.settings.read_mode), 0))
+        self.mode_combo.currentIndexChanged.connect(self._on_mode_changed)
+        self._show_mode()
+
+        idx = self.provider_combo.findData(self.settings.provider)
+        self.provider_combo.setCurrentIndex(max(idx, 0))
+        self.provider_combo.currentIndexChanged.connect(self._on_provider_changed)
+        self._show_provider()
+
+    def _build_mode_box(self) -> QFrame:
         mode_box = QFrame()
         mode_box.setObjectName("panel")
         mg = QGridLayout(mode_box)
@@ -89,11 +108,11 @@ class SettingsPage(Page):
         self.mode_note = sub_label()
         mg.addWidget(self.mode_note, 1, 1)
         mg.setColumnStretch(1, 1)
-        self.body.addWidget(mode_box)
+        return mode_box
 
+    def _build_ai_box(self) -> QFrame:
         box = QFrame()
         box.setObjectName("panel")
-        self.ai_box = box
         g = QGridLayout(box)
         g.setContentsMargins(14, 12, 14, 12)
         g.setHorizontalSpacing(12)
@@ -125,9 +144,19 @@ class SettingsPage(Page):
         self.model_note = sub_label()
         g.addWidget(self.model_note, 3, 1)
 
-        # APIキー
         self.key_label = QLabel("APIキー")
         g.addWidget(self.key_label, 4, 0, Qt.AlignmentFlag.AlignTop)
+        g.addLayout(self._build_key_rows(), 4, 1)
+        self.ocr_text_cloud = QCheckBox("このPCで読み取った文字も、クラウドのAIに添える")
+        self.ocr_text_cloud.setToolTip("オンにすると、画像と一緒に1ページ目の文字（最大2,000文字）も送ります。"
+                                       "このPCの中のAI（LM Studio・Ollama）には、いつも添えます。")
+        self.ocr_text_cloud.setChecked(self.settings.ocr_text_to_cloud)
+        self.ocr_text_cloud.toggled.connect(self._on_ocr_text_cloud)
+        g.addWidget(self.ocr_text_cloud, 5, 1)
+        g.setColumnStretch(1, 1)
+        return box
+
+    def _build_key_rows(self) -> QVBoxLayout:
         key_box = QVBoxLayout()
         self.key_status = QLabel()
         self.key_status.setTextFormat(Qt.TextFormat.PlainText)
@@ -158,16 +187,9 @@ class SettingsPage(Page):
         key_box.addLayout(opt_row)
         self.key_note = sub_label()
         key_box.addWidget(self.key_note)
-        g.addLayout(key_box, 4, 1)
-        self.ocr_text_cloud = QCheckBox("このPCで読み取った文字も、クラウドのAIに添える")
-        self.ocr_text_cloud.setToolTip("オンにすると、画像と一緒に1ページ目の文字（最大2,000文字）も送ります。"
-                                       "このPCの中のAI（LM Studio・Ollama）には、いつも添えます。")
-        self.ocr_text_cloud.setChecked(self.settings.ocr_text_to_cloud)
-        self.ocr_text_cloud.toggled.connect(self._on_ocr_text_cloud)
-        g.addWidget(self.ocr_text_cloud, 5, 1)
-        g.setColumnStretch(1, 1)
-        self.body.addWidget(box)
+        return key_box
 
+    def _build_form_box(self) -> QFrame:
         form_box = QFrame()
         form_box.setObjectName("panel")
         fl = QVBoxLayout(form_box)
@@ -186,20 +208,7 @@ class SettingsPage(Page):
         fl.addWidget(self.old_style)
         fl.addWidget(sub_label("新法の書式（既定）では、表の「原本・写し」が空の行は電磁的記録として出す扱いになります。"
                                "紙の原本を出すときなどだけ「原本」「写し」を選んでください。"))
-        self.body.addWidget(form_box)
-
-        self.settings_error = error_label()
-        self.settings_error.hide()
-        self.body.addWidget(self.settings_error)
-
-        self.mode_combo.setCurrentIndex(max(self.mode_combo.findData(self.settings.read_mode), 0))
-        self.mode_combo.currentIndexChanged.connect(self._on_mode_changed)
-        self._show_mode()
-
-        idx = self.provider_combo.findData(self.settings.provider)
-        self.provider_combo.setCurrentIndex(max(idx, 0))
-        self.provider_combo.currentIndexChanged.connect(self._on_provider_changed)
-        self._show_provider()
+        return form_box
 
     def showEvent(self, e):  # noqa: N802 — 開くたびにキーの状態を出し直す（期限の残り時間など）
         self._show_key_status()
@@ -251,8 +260,7 @@ class SettingsPage(Page):
         self.model_combo.setCurrentText(current)
         is_local = providers.is_local(p)
         self.ollama_search.setVisible(is_local)
-        if hasattr(self, "ocr_text_cloud"):
-            self.ocr_text_cloud.setVisible(not is_local)
+        self.ocr_text_cloud.setVisible(not is_local)
         if is_local:
             self.model_note.setText("Gemma 系・Qwen 系の画像対応モデルだけ使えます。「このPCのモデルを調べる」で一覧を出せます。"
                 "画像を読むには、モデルの画像用の部品（mmproj）も入っている必要があります。")
@@ -300,13 +308,16 @@ class SettingsPage(Page):
             return
         self.key_status.setText("設定済み（このPCに保存）" if self.keys.is_saved(p) else "設定済み（アプリを閉じると消えます）")
 
+    def _show_problem(self, text: str) -> None:
+        self.settings_error.setText(text)
+        self.settings_error.show()
+
     # --- 操作 ---
     def _save_model(self) -> None:
         try:
             self.settings.set_model(self.provider(), self.model_combo.currentText())
         except ValueError as exc:
-            self.settings_error.setText(str(exc))
-            self.settings_error.show()
+            self._show_problem(str(exc))
             return
         self.settings_error.hide()
         self._show_key_status()   # モデル名の頭とキーのリージョンが合っているかを出し直す
@@ -322,8 +333,7 @@ class SettingsPage(Page):
             try:
                 parse_short_term_key(key)
             except BedrockKeyError as exc:
-                self.settings_error.setText(str(exc))
-                self.settings_error.show()
+                self._show_problem(str(exc))
                 return
         self.keys.set(p, key, remember=self.remember.isChecked() and self.remember.isEnabled())
         self.key_edit.clear()
@@ -354,20 +364,17 @@ class SettingsPage(Page):
                 self.model_combo.setCurrentText(current)
             if not models:
                 example = "gemma3・qwen4" if p == providers.OLLAMA else "Gemma 4・Qwen4 など"
-                self.settings_error.setText(
+                self._show_problem(
                     f"使えるモデルが見つかりませんでした。{app} で Gemma 系・Qwen 系の画像対応モデル"
                     f"（例：{example}）を入れてから、もう一度調べてください。")
-                self.settings_error.show()
             else:
                 self.status_message.emit(f"{len(models)}個のモデルが見つかりました。")
 
         def failed(_msg: str):
             self.ollama_search.setEnabled(True)
             what = "Ollama が起動しているか" if p == providers.OLLAMA else "LM Studio のローカルサーバーが起動しているか（ポート1234）"
-            self.settings_error.setText(f"このPCの {app} に接続できませんでした。{what}確かめてください。")
-            self.settings_error.show()
+            self._show_problem(f"このPCの {app} に接続できませんでした。{what}確かめてください。")
 
         if self.runner is None or not self.runner.start(Job(lister), done, failed):
             self.ollama_search.setEnabled(True)
-            self.settings_error.setText("ほかの処理が終わるまでお待ちください。")
-            self.settings_error.show()
+            self._show_problem("ほかの処理が終わるまでお待ちください。")

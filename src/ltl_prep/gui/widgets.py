@@ -6,13 +6,33 @@ import os
 from pathlib import Path
 
 from PyQt6.QtCore import QRectF, Qt, pyqtSignal
-from PyQt6.QtGui import QColor, QPainter
+from PyQt6.QtGui import QColor, QImage, QPainter
 from PyQt6.QtWidgets import (
     QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSplitter, QSplitterHandle,
     QVBoxLayout, QWidget,
 )
 
 from . import theme
+
+
+def rgb_image(w: int, h: int, stride: int, data: bytes) -> QImage:
+    """core が描いたページ（RGBの画素）を画像にする。"""
+    return QImage(data, w, h, stride, QImage.Format.Format_RGB888).copy()
+
+
+def and_more(total: int, shown: int, lead: str = "…") -> str:
+    """並べきれなかった分の「ほかN件」。全部並べたなら空。"""
+    return f"{lead}ほか{total - shown}件" if total > shown else ""
+
+
+MAX_ROWS_SHOWN = 10   # お知らせに並べる行の数。残りは「…ほかN件」
+
+
+def bullets(rows: list[tuple[str, str]]) -> list[str]:
+    """「・名前：理由」の行。多ければ途中までにして「…ほかN件」を足す。"""
+    lines = [f"・{name}：{why}" for name, why in rows[:MAX_ROWS_SHOWN]]
+    more = and_more(len(rows), MAX_ROWS_SHOWN)
+    return [*lines, more] if more else lines
 
 
 def primary_button(text: str) -> QPushButton:

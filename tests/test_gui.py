@@ -413,7 +413,7 @@ def test_unreadable_pdf_is_not_added(app, win, tmp_path):
 
 def test_split_draft_survives_leaving_and_cancel_discards(app, win, tmp_path, _no_modal_dialogs):
     from conftest import make_pdf
-    from ltl_prep.gui.pages.stamp import ROLE_WARN
+    from ltl_prep.gui.evidence_list import ROLE_WARN
     src = tmp_path / "a.pdf"
     make_pdf(src, pages=4)
     e, page = _open_detour(app, win, "split", src)
@@ -670,7 +670,7 @@ def _stamp_folder(tmp_path, n=4):
 
 
 def _labels(page):
-    from ltl_prep.gui.pages.stamp import ROLE_LABEL, ROLE_PATH
+    from ltl_prep.gui.evidence_list import ROLE_LABEL, ROLE_PATH
     from pathlib import Path
     return [(page.list.item(i).data(ROLE_LABEL), Path(page.list.item(i).data(ROLE_PATH)).name)
             for i in range(page.list.count())]
@@ -732,7 +732,7 @@ def test_stamp_page_bad_custom_prefix_blocks_run(win, tmp_path):
 
 
 def test_stamp_page_rotate_one_at_a_time(win, tmp_path):
-    from ltl_prep.gui.pages.stamp import ROLE_ROTATE
+    from ltl_prep.gui.evidence_list import ROLE_ROTATE
     d = _stamp_folder(tmp_path, 2)
     page = win.pages["stamp"]
     page.accept_input(str(d))
@@ -860,7 +860,7 @@ def test_stamp_stops_when_file_changed_outside(win, tmp_path):
 
 def test_stamp_warns_when_file_names_have_other_numbers(win, tmp_path):
     from conftest import make_pdf
-    from ltl_prep.gui.pages.stamp import ROLE_WARN
+    from ltl_prep.gui.evidence_list import ROLE_WARN
     d = tmp_path / "追加"
     d.mkdir()
     make_pdf(d / "甲015.pdf", text="a")
@@ -1260,7 +1260,7 @@ def test_schedule_cancel(app, win, tmp_path, monkeypatch):
 
 
 def test_send_confirm_dialog_lists_files(app, tmp_path):
-    from ltl_prep.gui.pages.schedule import SendConfirmDialog
+    from ltl_prep.gui.send_confirm import SendConfirmDialog
     d = _numbered_folder(tmp_path, ("甲001.pdf",))
     dlg = SendConfirmDialog(None, "openai", "gpt-6.2-sol", [("甲001", str(d / "甲001.pdf"))])
     assert dlg.list.count() == 1 and "1ページ目" in dlg.list.item(0).text()
@@ -1622,7 +1622,7 @@ def test_excepthook_keeps_app_running(app, monkeypatch):
 
 def test_schedule_local_adds_paper_remark_and_keeps_notes(app, win, tmp_path, monkeypatch):
     """「紙を電子化」は備考に足す（号証の重複の注意は消さない）。データの書類は備考を黄色に（OCR改善）。"""
-    from PyQt6.QtCore import Qt
+    from ltl_prep.gui.evidence_table import ROLE_GUESS
     from ltl_prep.core import schedule_local as sl
     page = win.pages["schedule"]
     page.accept_input(str(_numbered_folder(tmp_path)))
@@ -1637,7 +1637,7 @@ def test_schedule_local_adds_paper_remark_and_keeps_notes(app, win, tmp_path, mo
     _wait_idle(app, win.runner)
     assert page.cell(0, "remark") == "同じ号証のPDFが複数あります（要確認）、紙を電子化、R6.3頃作成"
     assert page.cell(1, "remark") == ""
-    assert page.table.item(1, 6).data(Qt.ItemDataRole.UserRole + 2)   # 備考が黄色
+    assert page.table.item(1, 6).data(ROLE_GUESS)   # 備考が黄色
 
 
 def test_schedule_form_column_and_confirm(app, win, tmp_path, monkeypatch):
@@ -1657,7 +1657,7 @@ def test_schedule_form_column_and_confirm(app, win, tmp_path, monkeypatch):
 
 
 def test_schedule_merge_and_split_branch_rows(app, win, tmp_path):
-    from ltl_prep.gui.pages import schedule as schedule_page
+    from ltl_prep.gui.evidence_table import ROLE_GUESS
     d = _numbered_folder(tmp_path, names=("甲001.pdf", "甲002-1.pdf", "甲002-2.pdf", "甲002-3.pdf"))
     page = win.pages["schedule"]
     page.accept_input(str(d))
@@ -1673,7 +1673,7 @@ def test_schedule_merge_and_split_branch_rows(app, win, tmp_path):
     assert [page.cell(r, "evidence_number") for r in range(page.table.rowCount())] == ["甲001", "甲002-1~3"]
     assert page.cell(1, "title") == "領収書" and page.cell(1, "date") == "R6.3.1～R6.5.1"
     assert page.row_path(1).endswith("甲002-1.pdf") and "ほか2件" in page.cell(1, "file")
-    assert page.table.item(1, 3).data(schedule_page.ROLE_GUESS)        # 日付が違った → 黄色
+    assert page.table.item(1, 3).data(ROLE_GUESS)        # 日付が違った → 黄色
     assert page.has_unsaved()
     assert [it.evidence_number for it in page.items()] == ["甲001", "甲002-1~3"]
     # 分けると元の3行に戻る
@@ -1893,7 +1893,7 @@ def test_schedule_cannot_export_twice_until_edited(app, win, tmp_path):
 
 
 def test_schedule_table_zoom_and_wide_editor(app, win, tmp_path):
-    from ltl_prep.gui.pages.schedule import COL, WideTextDelegate
+    from ltl_prep.gui.evidence_table import COL, WideTextDelegate
     page = win.pages["schedule"]
     page.accept_input(str(_numbered_folder(tmp_path, ("甲001.pdf",))))
     pt = page.table_font_pt()
@@ -1909,3 +1909,30 @@ def test_stamp_add_file_comes_first_and_detour_buttons_stand_out(win):
     top = page.body.itemAt(0).layout()
     assert top.itemAt(0).widget() is page.add_button
     assert page.split_button.property("role") == "detour" and page.redact_button.property("role") == "detour"
+
+
+def test_redact_page_shortcuts_keep_every_standard_key(win):
+    """元に戻す・拡大・縮小は、標準のキーの組み合わせがすべて効く（1つ目だけにならない）。"""
+    from PyQt6.QtGui import QKeySequence, QShortcut
+    keys = [s.keys() for s in win.pages["redact"].findChildren(QShortcut)]
+    for std in (QKeySequence.StandardKey.Undo, QKeySequence.StandardKey.ZoomIn, QKeySequence.StandardKey.ZoomOut):
+        assert QKeySequence.keyBindings(std) in keys
+
+
+def test_stamp_page_refresh_never_turns_off_add_buttons(win):
+    """一覧が空のとき、描き直しで「追加」のボタンが一瞬も使えなくならない（キーボードの位置が飛ばない）。"""
+    from PyQt6.QtCore import QEvent, QObject
+
+    class Watch(QObject):
+        changes = 0
+
+        def eventFilter(self, _obj, event):
+            self.changes += event.type() == QEvent.Type.EnabledChange
+            return False
+
+    page = win.pages["stamp"]
+    page.refresh()
+    watch = Watch()
+    page.add_folder_button.installEventFilter(watch)
+    page.refresh()
+    assert watch.changes == 0

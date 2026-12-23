@@ -8,13 +8,13 @@ from __future__ import annotations
 from pathlib import Path
 
 from PyQt6.QtCore import Qt, QTimer, QUrl
-from PyQt6.QtGui import QDesktopServices, QImage, QPixmap
+from PyQt6.QtGui import QDesktopServices, QPixmap
 from PyQt6.QtWidgets import (
     QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea, QToolButton, QVBoxLayout, QWidget,
 )
 
 from ..core import split
-from .widgets import sub_label
+from .widgets import rgb_image, sub_label
 
 ZOOMS = (1.0, 1.5, 2.0, 3.0)   # 欄の幅に対する倍率。1.0 は幅に合わせる（既定）
 MIN_WIDTH = 200
@@ -130,7 +130,7 @@ class PdfPreview(QFrame):
             return
         self._count = count
         self._page = index
-        pm = QPixmap.fromImage(QImage(data, w, h, stride, QImage.Format.Format_RGB888).copy())
+        pm = QPixmap.fromImage(rgb_image(w, h, stride, data))
         pm.setDevicePixelRatio(dpr)
         self.image.setPixmap(pm)
         self._update_controls()

@@ -6,6 +6,7 @@ import pymupdf
 import pytest
 
 from ltl_prep.core import schedule as sc
+from ltl_prep.core.dates import to_wareki
 
 from conftest import make_pdf
 
@@ -24,7 +25,7 @@ from conftest import make_pdf
     ("", ""),
 ])
 def test_to_wareki(src, expected):
-    assert sc.to_wareki(src) == expected
+    assert to_wareki(src) == expected
 
 
 # ---- 号証の収集 ----

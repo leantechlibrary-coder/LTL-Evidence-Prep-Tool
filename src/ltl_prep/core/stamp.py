@@ -11,7 +11,6 @@
   verify_stamp(page, stamp_text, font_size, ...)               … 刻印の実在を位置検証
   parse_mints_number(name)                                     … ファイル名→(prefix, main, branch)
   validate_prefix(prefix)                                      … 自動採番の接頭辞を検証・正規化
-  plan_stamps(folder, ...)                                     … フォルダ全PDFの刻印計画（読み取り専用）
   stamp_one(src, dst, stamp_text, ...)                         … 1ファイルを刻印して新規保存＋検証
   execute_stamps(plan, folder, ...)                            … 計画どおり一式を出力
   list_pdfs(folder)                                            … フォルダ直下のPDF（自然順）
@@ -34,6 +33,7 @@ import pymupdf  # PyMuPDF
 
 from ltl_prep.core import pagebox, safepath
 from ltl_prep.core.kosho import normalize_alnum, parse_kosho
+from ltl_prep.core.pdf_open import open_checked
 
 
 # ---------------------------------------------------------------------------
@@ -227,7 +227,7 @@ def parse_mints_number(name: str) -> Optional[Tuple[str, int, int]]:
 
     戻り値は (prefix, main, branch)。prefix は当事者記号込みで大文字化（"甲" / "乙A" 等）、
     branch は 0 が枝番なし、1以上が枝番。読めなければ None。範囲表記（甲001-1~2）は
-    採番しない（None＝plan 側で自動採番＋[要確認]へ回す）。標目内のチルダ
+    読まない（None）。標目内のチルダ
     （甲005 …令和5年～6年…）は範囲表記として扱わない。
     """
     k = parse_kosho(Path(name).stem)
@@ -266,137 +266,20 @@ def format_stamp_text(prefix: str, main: int, branch: int, style: str = "num3") 
 
 def make_filename(prefix: str, main: int, branch: int) -> str:
     """出力ファイル名（mints命名規則：常に半角三桁・枝番ハイフン。刻印書式に依存しない）。"""
-    base = f"{prefix}{main:03d}"
-    stem = f"{base}-{branch}" if branch else base
-    return f"{stem}.pdf"
+    return format_stamp_text(prefix, main, branch, "num3") + ".pdf"
 
 
 def _normalize_rotation(deg) -> Optional[int]:
     """回転指定を 0/90/180/270 へ正規化する。90の倍数でなければ None（不正）。
 
     負値・360超も許容し剰余で丸める（-90→270、450→90）。set_rotation は
-    90の倍数しか受け付けないため、ここで弾いて plan の warning に回す。
+    90の倍数しか受け付けないため、ここで弾く。
     """
     try:
         d = int(deg) % 360
     except (TypeError, ValueError):
         return None
     return d if d in (0, 90, 180, 270) else None
-
-
-def plan_stamps(folder: str, style: str = "num3",
-                prefix_fallback: str = "甲", start_fallback: int = 1,
-                rotations: Optional[dict] = None,
-                numbers: Optional[dict] = None) -> dict:
-    """フォルダ直下の全PDFについて、刻印テキスト・出力名・回転量を決める（書き込みなし）。
-
-    採番の優先順は「numbers（明示）> ファイル名 > 自動」:
-      - numbers はファイル名キー → 号証文字列の辞書（例 {"結合スキャン_001.pdf":"甲1の1"}）。
-        書面（準備書面／証拠説明書）から読んだ号証を明示割当する窓口で、枝番（甲1の1）も
-        指定できる。値は parse_mints_number で解釈する（号証パーサを一本化）。source="explicit"。
-      - 明示が無いPDFはファイル名から号証を読む（source="filename"＝文書由来＝grounded）。
-      - どちらも読めないPDFは、ソート順で prefix_fallback + start_fallback から連番を振り、
-        source="auto" として provenance 上 [要確認] を付す（号証の根拠が文書にない）。
-
-    rotations は横向きスキャンの上向き補正（任意）。キーは元ファイル名でも号証
-    （"甲003"）でもよく、両方で引いて該当した方を採用する。値は 0/90/180/270。
-    各 plan エントリに解決後の rotate を載せ、execute はこの単一窓口の結果を使う
-    （採番・回転の決定を1か所に集約。GUIの generate_evidence_numbers と同じ役割）。
-
-    warnings には「明示号証が読めず自動採番」「号証を読めず自動採番」「出力名が衝突」
-    「回転指定が90の倍数でない」「回転/明示指定が該当ファイルなし（キー打ち間違い）」を入れる。
-    """
-    folder_p = Path(folder)
-    pdfs = sorted(folder_p.glob("*.pdf"))
-    plan: List[dict] = []
-    warnings: List[str] = []
-    seen: dict = {}
-
-    rotations = dict(rotations or {})
-    used_rot_keys: set = set()
-    numbers = dict(numbers or {})
-    used_num_keys: set = set()
-
-    auto_main = start_fallback
-    n_explicit = 0
-    n_filename = 0
-    n_auto = 0
-
-    for p in pdfs:
-        if p.name in numbers:
-            used_num_keys.add(p.name)
-            parsed = parse_mints_number(numbers[p.name])
-            if parsed:
-                prefix, main, branch = parsed
-                source = "explicit"
-                n_explicit += 1
-            else:
-                warnings.append(f"明示号証が読めません（自動採番 [要確認]）: {p.name}={numbers[p.name]}")
-                prefix, main, branch = prefix_fallback, auto_main, 0
-                auto_main += 1
-                source = "auto"
-                n_auto += 1
-        elif parse_mints_number(p.name):
-            prefix, main, branch = parse_mints_number(p.name)
-            source = "filename"
-            n_filename += 1
-        else:
-            prefix, main, branch = prefix_fallback, auto_main, 0
-            auto_main += 1
-            source = "auto"
-            n_auto += 1
-            warnings.append(f"号証を読めませんでした（自動採番 [要確認]）: {p.name}")
-
-        stamp_text = format_stamp_text(prefix, main, branch, style)
-        out_name = make_filename(prefix, main, branch)
-        if out_name in seen:
-            warnings.append(f"出力名が衝突: {out_name}（{seen[out_name]} と {p.name}）")
-        else:
-            seen[out_name] = p.name
-
-        # 回転指定はファイル名・号証どちらのキーでも引く
-        rot_raw = None
-        for key in (p.name, stamp_text):
-            if key in rotations:
-                rot_raw = rotations[key]
-                used_rot_keys.add(key)
-                break
-        rotate = 0
-        if rot_raw is not None:
-            norm = _normalize_rotation(rot_raw)
-            if norm is None:
-                warnings.append(f"回転指定が90の倍数でないため無視: {p.name}={rot_raw}")
-            else:
-                rotate = norm
-
-        entry = {
-            "src_name": p.name,
-            "src_path": str(p),
-            "evidence_number": stamp_text,
-            "out_name": out_name,
-            "source": source,
-            "rotate": rotate,
-        }
-        if source == "auto":
-            entry["flag"] = "[要確認]"
-        plan.append(entry)
-
-    # 該当ファイルが無かった回転キー（打ち間違いの検出）
-    for key in rotations:
-        if key not in used_rot_keys:
-            warnings.append(f"回転指定が該当ファイルなし（キー要確認）: {key}")
-
-    # 該当ファイルが無かった明示号証キー（打ち間違いの検出）
-    for key in numbers:
-        if key not in used_num_keys:
-            warnings.append(f"明示号証の指定が該当ファイルなし（キー要確認）: {key}")
-
-    return {
-        "plan": plan,
-        "counts": {"total": len(pdfs), "explicit": n_explicit,
-                   "from_filename": n_filename, "auto": n_auto},
-        "warnings": warnings,
-    }
 
 
 # ---------------------------------------------------------------------------
@@ -433,11 +316,7 @@ def _flatten_first_page(doc) -> None:
 
 
 def _stamped_bytes(src, stamp_text, font_size, font_color, rotate, do_print, flatten) -> bytes:
-    with pymupdf.open(src) as doc:
-        if doc.needs_pass or doc.is_encrypted:
-            raise ValueError("パスワードで保護されたPDFのため処理できません。")
-        if doc.page_count == 0:
-            raise ValueError("ページがないPDFです。")
+    with open_checked(src) as doc:
         if rotate:
             for pg in doc:
                 pg.set_rotation((pg.rotation + rotate) % 360)
@@ -508,7 +387,7 @@ OUTPUT_SUFFIX = "_番号付"
 def execute_stamps(plan: List[dict], folder: str, font_size: int = 16,
                    font_color: Tuple[float, float, float] = (1, 0, 0),
                    do_print: bool = True, progress=None, out_dir: Optional[str] = None) -> dict:
-    """plan_stamps / build_order_plan の plan どおりに一式を「元フォルダ名_番号付」へ出力する。
+    """build_order_plan の plan どおりに一式を「元フォルダ名_番号付」へ出力する。
 
     1件の失敗では止めない。戻り値: {"output_dir", "files", "failed"}。
     progress(済み件数, 全件数) を渡すと1件ごとに呼ぶ。

@@ -5,7 +5,6 @@
   - フォルダ内のPDFから号証を読み、並べる（collect_items）
   - AIに送る1ページ目の画像を作る（render_first_page_png）
   - AIへの指示文（EXTRACTION_PROMPT）と、返答の検証（validate_extraction）
-  - 和暦への変換（to_wareki）
   - 枝番の行をまとめる・分ける（merge_branches / split_branches）
   - 証拠説明書 xlsx の書き出し（write_schedule_xlsx）
 
@@ -13,7 +12,6 @@ AIとの通信はここでは行わない（ai/ パッケージの役目）。
 """
 from __future__ import annotations
 
-import datetime as _dt
 import io
 import re
 from dataclasses import dataclass, field
@@ -22,7 +20,9 @@ from pathlib import Path
 import pymupdf
 
 from ltl_prep.core import safepath
+from ltl_prep.core.dates import to_wareki
 from ltl_prep.core.kosho import Kosho, KoshoRange, parse_cell, parse_kosho
+from ltl_prep.core.pdf_open import open_checked
 
 # ---------------------------------------------------------------------------
 # 号証の収集と並べ替え
@@ -53,24 +53,15 @@ class EvidenceItem:
 
 
 FORMS = ("", "原本", "写し")
-PAPER_SCAN_REMARK = "紙を電子化"   # 紙をスキャンしたPDFの備考（schedule_local も同じ文を使う）
+PAPER_SCAN_REMARK = "紙を電子化"   # 紙をスキャンしたPDFの備考
 
 
 def _label_and_key(stem: str):
-    parsed = parse_cell(stem)
-    if isinstance(parsed, Kosho):
-        label = f"{parsed.seibetsu}{parsed.kigou}{parsed.number:03d}"
-        if parsed.branch is not None:
-            label += f"-{parsed.branch}"
-        key = (0, _SEIBETSU_ORDER[parsed.seibetsu], parsed.kigou, parsed.number, parsed.branch or 0)
-        return label, key
-    if isinstance(parsed, KoshoRange):
-        label = f"{parsed.seibetsu}{parsed.kigou}{parsed.number:03d}-{parsed.lo}~"
-        if parsed.hi is not None:
-            label += str(parsed.hi)
-        key = (0, _SEIBETSU_ORDER[parsed.seibetsu], parsed.kigou, parsed.number, parsed.lo)
-        return label, key
-    return "", (1, stem)
+    k = parse_cell(stem)
+    if k is None:
+        return "", (1, stem)
+    branch = k.lo if isinstance(k, KoshoRange) else k.branch or 0
+    return k.code(), (0, _SEIBETSU_ORDER[k.seibetsu], k.kigou, k.number, branch)
 
 
 def collect_items(folder: str) -> list[EvidenceItem]:
@@ -149,7 +140,7 @@ def merge_branches(items: list[EvidenceItem]) -> tuple[EvidenceItem, set[str]]:
     parts = sorted(items, key=lambda it: parse_kosho(it.evidence_number).branch)
     first = parse_kosho(parts[0].evidence_number)
     last = parse_kosho(parts[-1].evidence_number)
-    label = f"{first.seibetsu}{first.kigou}{first.number:03d}-{first.branch}~{last.branch}"
+    label = f"{first.code()}~{last.branch}"
     merged = EvidenceItem(path=parts[0].path, evidence_number=label, sort_key=parts[0].sort_key,
                           parts=list(parts))
     differ: set[str] = set()
@@ -188,11 +179,7 @@ MAX_IMAGE_SIDE = 2600
 
 def render_first_page_png(pdf_path: str, max_side: int = MAX_IMAGE_SIDE) -> bytes:
     """PDFの1ページ目をPNGにする。パスワード付き・ページなしは ValueError。"""
-    with pymupdf.open(pdf_path) as doc:
-        if doc.needs_pass or doc.is_encrypted:
-            raise ValueError("パスワードで保護されたPDFのため読み取れません。")
-        if doc.page_count == 0:
-            raise ValueError("ページがないPDFです。")
+    with open_checked(pdf_path, "読み取れません") as doc:
         page = doc[0]
         long_side = max(page.rect.width, page.rect.height) or 1
         zoom = min(3.0, max_side / long_side)
@@ -321,38 +308,6 @@ def validate_extraction(raw) -> dict:
             raise ExtractionError(f"{k} が長すぎます。")
         out[k] = v
     return out
-
-
-# ---------------------------------------------------------------------------
-# 和暦
-# ---------------------------------------------------------------------------
-
-# (開始日, 略称, 元年の西暦)
-_ERAS = [
-    (_dt.date(2019, 5, 1), "R", 2019),
-    (_dt.date(1989, 1, 8), "H", 1989),
-    (_dt.date(1926, 12, 25), "S", 1926),
-]
-
-
-def to_wareki(date_str: str) -> str:
-    """「2024年3月15日」→「R6.3.15」。令和・平成・昭和に対応。
-
-    読めない文字列・存在しない日付（2月30日など）・昭和より前は、そのまま返す。
-    """
-    if not date_str:
-        return date_str
-    m = re.fullmatch(r"\s*(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日\s*", date_str)
-    if not m:
-        return date_str
-    try:
-        d = _dt.date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
-    except ValueError:
-        return date_str
-    for start, abbr, base in _ERAS:
-        if d >= start:
-            return f"{abbr}{d.year - base + 1}.{d.month}.{d.day}"
-    return date_str
 
 
 # ---------------------------------------------------------------------------

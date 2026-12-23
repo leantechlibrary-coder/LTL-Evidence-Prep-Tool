@@ -195,10 +195,10 @@ class Page(QWidget):
         if busy:
             self.progress.setRange(0, 0)   # 件数が分かるまでは動く表示
             self.clear_messages()
-            keep = set(map(id, self.busy_keep()))
+            keep = set(self.busy_keep())   # 部品そのものを持っておく（id だけだと、消えた部品の番号が使い回される）
             self._locked_inputs = [w for w in self._inner.findChildren(QWidget)
                                    if (isinstance(w, INPUT_TYPES) or w.property("busyLock"))
-                                   and w.isEnabled() and id(w) not in keep]
+                                   and w.isEnabled() and w not in keep]
             for w in self._locked_inputs:
                 w.setEnabled(False)
             self.back_button.setEnabled(False)

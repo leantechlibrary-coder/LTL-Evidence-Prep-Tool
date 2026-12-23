@@ -313,20 +313,19 @@ def test_stamp_one_rejects_encrypted(tmp_path):
 
 # ---- 計画と実行 ----
 
-def test_plan_reads_numbers_and_flags_auto(stamp_dir):
-    make_pdf(stamp_dir / "スキャン.pdf")
-    res = st.plan_stamps(str(stamp_dir))
-    by_src = {e["src_name"]: e for e in res["plan"]}
-    assert by_src["甲001.pdf"]["source"] == "filename"
-    assert by_src["甲002-1.pdf"]["evidence_number"] == "甲002-1"
-    assert by_src["スキャン.pdf"]["source"] == "auto" and by_src["スキャン.pdf"]["flag"] == "[要確認]"
-    assert res["warnings"]
+def _plan_by_name(folder):
+    """ファイル名の号証どおりの刻印計画（execute_stamps に渡す形）。"""
+    plan = []
+    for p in sorted(folder.glob("*.pdf")):
+        number = st.parse_mints_number(p.name)
+        plan.append({"src_name": p.name, "src_path": str(p), "evidence_number": st.format_stamp_text(*number),
+                     "out_name": st.make_filename(*number), "rotate": 0})
+    return plan
 
 
 def test_execute_stamps_outputs_and_source_intact(stamp_dir):
     before = {p.name: p.read_bytes() for p in stamp_dir.iterdir()}
-    res = st.plan_stamps(str(stamp_dir))
-    out = st.execute_stamps(res["plan"], str(stamp_dir))
+    out = st.execute_stamps(_plan_by_name(stamp_dir), str(stamp_dir))
     assert out["failed"] == []
     assert sorted(out["files"]) == ["甲001.pdf", "甲002-1.pdf"]
     assert out["output_dir"].endswith("事件A_番号付")
@@ -337,8 +336,7 @@ def test_execute_stamps_outputs_and_source_intact(stamp_dir):
 
 def test_execute_stamps_corrupt_file_fails_alone(stamp_dir):
     (stamp_dir / "甲003.pdf").write_bytes(b"broken")
-    res = st.plan_stamps(str(stamp_dir))
-    out = st.execute_stamps(res["plan"], str(stamp_dir))
+    out = st.execute_stamps(_plan_by_name(stamp_dir), str(stamp_dir))
     assert len(out["files"]) == 2 and [f["src"] for f in out["failed"]] == ["甲003.pdf"]
 
 
@@ -431,7 +429,7 @@ def test_execute_refuses_duplicate_out_names(tmp_path):
     from ltl_prep.core import stamp as ST
     for name in ("甲001.pdf", "甲第1号証.pdf", "甲002.pdf"):
         doc = pymupdf.open(); doc.new_page(); doc.save(str(tmp_path / name)); doc.close()
-    plan = ST.plan_stamps(str(tmp_path))["plan"]
+    plan = _plan_by_name(tmp_path)
     res = ST.execute_stamps(plan, str(tmp_path), do_print=False)
     assert len(res["failed"]) == 2 and len(res["files"]) == 1
 

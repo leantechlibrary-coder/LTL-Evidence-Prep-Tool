@@ -25,19 +25,18 @@
 """
 from __future__ import annotations
 
-import datetime as _dt
 import re
-import unicodedata
 from dataclasses import dataclass, field
-from pathlib import Path
 
-import pymupdf
+from ltl_prep.core.dates import find_dates, kanji_numerals, to_wareki_month, wareki_long
+from ltl_prep.core.ocr_text import compact
+from ltl_prep.core.page_lines import Line, has_scanner_layer, hidden_lines, is_scanned_page, page_lines
+from ltl_prep.core.pdf_open import open_checked
+from ltl_prep.core.schedule import PAPER_SCAN_REMARK
 
-MIN_TEXT_CHARS = 8
 TITLE_ZONE = 0.40          # 標目を探す上部の割合
 TITLE_MAX_CHARS = 30
 TITLE_SIZE_RATIO = 1.3
-MAX_LINES = 400
 
 # 表題語 → 立証趣旨（体言止め）。長いものから順に当てる
 TITLE_PURPOSE = (
@@ -101,39 +100,13 @@ _PARTY_RE = re.compile(r"^(甲|乙|丙)\s*[:：]?\s*(?!\()(.+)$")
 _MAIL_HEAD_RE = re.compile(r"^(件名|差出人|宛先|送信者|送信日時|日時|Subject|From|To|Date|Cc)\s*[:：]", re.IGNORECASE)
 _STAMP_RE = re.compile(r"^[甲乙丙丁][A-Z]?第?[0-9]{1,4}(号証)?([のー\-][0-9]{1,3})?$")
 _PAGENO_RE = re.compile(r"^[-－ー]?\s*[0-9]{1,3}\s*[-－ー]?$|^[0-9]{1,3}\s*/\s*[0-9]{1,3}$")
-_WAREKI_RE = re.compile(r"(令和|平成|昭和|R|H|S)\s*([0-9]{1,2}|元)\s*[年.\-/]\s*([0-9]{1,2})\s*[月.\-/]\s*([0-9]{1,2})\s*日?")
-# 日の後ろに時刻がくっついたもの（「2024/8/110:15」）は、時刻の前で日を切る
-_SEIREKI_RE = re.compile(r"((?:19|20)[0-9]{2})\s*[年.\-/]\s*([0-9]{1,2})\s*[月.\-/]\s*"
-                         r"([0-9]{1,2}?)(?=[0-9]{1,2}[:：][0-9]{2}|[^0-9]|$)\s*日?")
-# 日のない日付（令和6年3月吉日・令和6年3月　日・2024年3月）
-_WAREKI_MONTH_RE = re.compile(r"(令和|平成|昭和)\s*([0-9]{1,2}|元)\s*年\s*([0-9]{1,2})\s*月(?!\s*[0-9])\s*(吉日|日)?")
-_SEIREKI_MONTH_RE = re.compile(r"((?:19|20)[0-9]{2})\s*年\s*([0-9]{1,2})\s*月(?!\s*[0-9])\s*(吉日|日)?")
-# 漢数字（年・月・日の直前の並びだけを直す。「第三十一条」は直さない）
-_KANJI_NUM_RE = re.compile(r"([〇零一二三四五六七八九十百千]+)(?=\s*[年月日])")
-_KANJI_DIGIT = {c: i for i, c in enumerate("〇一二三四五六七八九")}
-_KANJI_DIGIT["零"] = 0
-# 元号の始まりと終わり（この範囲の外の日付は読み違いとして採らない）
-_ERA_RANGE = {"令和": (_dt.date(2019, 5, 1), None), "平成": (_dt.date(1989, 1, 8), _dt.date(2019, 4, 30)),
-              "昭和": (_dt.date(1926, 12, 25), _dt.date(1989, 1, 7))}
-_ERA_NAME = {"R": "令和", "H": "平成", "S": "昭和", "令和": "令和", "平成": "平成", "昭和": "昭和"}
 # 日付の役割。前にあれば作成日らしい語・作成日でない語
 _DATE_GOOD = re.compile(r"(作成日|作成年月日|発行日|発行年月日|契約日|締結日|日付|送信日時|送信日|Date|証明日|診断日)\s*[:：]?\s*$",
                         re.IGNORECASE)
 _DATE_BAD = re.compile(r"(期限|期日|有効|生年月日|生まれ|受付|振込予定|支払日|お支払日|納期|満了|開始|終了|期間|入社|退職|"
                        r"賃貸借期間|契約期間|入金予定|引渡日)\s*[:：]?\s*$")
 _DATE_AFTER_BAD = re.compile(r"^\s*(まで|迄|〜|~|～|から)")
-_ERA_BASE = {"令和": 2018, "R": 2018, "平成": 1988, "H": 1988, "昭和": 1925, "S": 1925}
-_SPACE_NEAR_CJK = re.compile(r"(?<=[^\x00-\x7F])\s+|\s+(?=[^\x00-\x7F])")
-# OCR は数字の間に空白を入れることがある（「1 2月」「2 0 2 4 / 3 / 2 2」）。時刻（10:15）の前は詰めない
-_SPACE_IN_NUMBER = re.compile(r"(?<=[0-9/.\-])\s+(?=[0-9/.\-年月日])(?![0-9]{1,2}[:：])")
-# OCR が出しがちな異体字・記号を、よく使う字にそろえる
-_OCR_VARIANTS = str.maketrans({"產": "産", "樣": "様", "錄": "録"})   # 人名に使う異体字（髙・﨑など）はそろえない
-_DASH_IN_CJK = re.compile(r"(?<=[\u4e00-\u9fff])[—―‐-](?=[\u4e00-\u9fff])")
-OCR_JOIN_GAP = 1.5         # 同じ高さで、この文字数分（箱の高さ×）より近い OCR の箱はつなげる
 
-
-PAPER_SCAN_REMARK = "紙を電子化"
-SCAN_IMAGE_COVER = 0.85     # 画像がページのこの割合以上を覆えば、紙のスキャンとみなす
 LAST_PAGE_ZONE = 0.5        # 最終ページは、この割合より下（署名欄）を読む（OCR のとき）
 PURPOSE_MAX = 100
 
@@ -177,18 +150,6 @@ _SEAL_TAIL = re.compile(r"\s*(印|㊞|㉤|\(印\)|（印）)$")
 _ORG_ABBR = (("㈱", "株式会社"), ("㈲", "有限会社"), ("(株)", "株式会社"), ("(有)", "有限会社"))
 
 
-@dataclass(frozen=True)
-class Line:
-    text: str          # NFKC にそろえ、日本語の間の空白を除いたもの
-    x0: float          # ページの幅・高さに対する割合（0〜1）
-    y0: float
-    x1: float
-    y1: float
-    size: float        # 文字の大きさ（ポイント。OCR は箱の高さからの見積もり）
-    page: int = 0      # 0＝1ページ目、-1＝最終ページ
-    conf: float | None = None   # OCR の確信度（テキスト層は None）
-
-
 @dataclass
 class Draft:
     """1つのPDFの下書き。空の欄は「分からない」。sure に入っている欄は確か。"""
@@ -209,77 +170,13 @@ class Draft:
         return {"title": self.title, "date": self.date, "author": self.author, "purpose": self.purpose,
                 "remark": self.remark}
 
-
-def _clean(text: str) -> str:
-    t = unicodedata.normalize("NFKC", text)
-    t = _SPACE_NEAR_CJK.sub("", t)
-    return re.sub(r"\s+", " ", t).strip()
-
-
-def _compact(text: str) -> str:
-    return re.sub(r"\s+", "", text)
-
-
-# --- 文字を取り出す --------------------------------------------------------------
-
-def text_lines(page, page_tag: int = 0) -> list[Line]:
-    """テキスト層の見える行（見た目の向き・位置で）。見えない文字（スキャナのOCR層）は除く。"""
-    rect = page.rect
-    w, h = rect.width or 1.0, rect.height or 1.0
-    mat = page.rotation_matrix
-    out = []
-    flags = pymupdf.TEXT_PRESERVE_WHITESPACE
-    for block in page.get_text("dict", flags=flags).get("blocks", ()):
-        for line in block.get("lines", ()):
-            spans = line.get("spans", ())
-            t = _clean("".join(sp.get("text", "") for sp in spans))
-            if not t:
-                continue
-            r = pymupdf.Rect(line["bbox"]) * mat
-            size = max((sp.get("size", 0.0) for sp in spans), default=0.0)
-            out.append(Line(t, r.x0 / w, r.y0 / h, r.x1 / w, r.y1 / h, float(size), page_tag))
-    out.sort(key=lambda ln: (round(ln.y0 * 200), ln.x0))
-    return out[:MAX_LINES]
-
-
-def page_profile(page) -> tuple[int, int, float]:
-    """(見える文字の数, 見えない文字の数, 画像が覆う割合)。"""
-    visible = invisible = 0
-    try:
-        for span in page.get_texttrace():
-            n = sum(1 for ch in span.get("chars", ()) if ch[0] > 32)
-            if span.get("type") == 3 or not span.get("opacity", 1):
-                invisible += n
-            else:
-                visible += n
-    except Exception:  # noqa: BLE001 — 読めない中身は文字なし扱い
-        pass
-    area = page.rect.width * page.rect.height or 1.0
-    cover = 0.0
-    try:
-        for info in page.get_image_info():
-            r = pymupdf.Rect(info["bbox"]) & page.rect
-            cover = max(cover, (r.width * r.height) / area if not r.is_empty else 0.0)
-    except Exception:  # noqa: BLE001
-        pass
-    return visible, invisible, cover
-
-
-def is_scanned_page(page) -> bool:
-    """紙をスキャンしたページか。画像がほぼ全面を覆い、見える文字がほとんどない。"""
-    visible, _invisible, cover = page_profile(page)
-    return cover >= SCAN_IMAGE_COVER and visible < MIN_TEXT_CHARS
-
-
-def _has_scanner_layer(page) -> bool:
-    """スキャナが付けた見えない文字層があるか。"""
-    visible, invisible, cover = page_profile(page)
-    return cover >= SCAN_IMAGE_COVER and visible < MIN_TEXT_CHARS and invisible >= MIN_TEXT_CHARS
-
-
-def hidden_text_lines(page, page_tag: int = 0) -> list[Line]:
-    """見えない文字層も含めた行（スキャナのOCR層を補助に使うとき）。"""
-    return text_lines(page, page_tag)
+    def note_scanned(self) -> None:
+        """紙のスキャンなら備考に「紙を電子化」を入れる。どちらに判断したかを説明に残す。"""
+        if self.scanned:
+            self.remark = PAPER_SCAN_REMARK + ("、" + self.remark if self.remark else "")
+            self.notes["remark"] = "紙をスキャンしたPDFと判断し、「紙を電子化」を入れました。"
+        elif self.scanned is False:
+            self.notes["remark"] = "もともとデータの書類と判断し、「紙を電子化」を入れていません。"
 
 
 def _expand_org(text: str) -> str:
@@ -288,265 +185,8 @@ def _expand_org(text: str) -> str:
     return text
 
 
-def _ocr_text(text: str) -> str:
-    t = _clean(text).translate(_OCR_VARIANTS)
-    t = _DASH_IN_CJK.sub("一", t)   # 「鈴木—郎」→「鈴木一郎」
-    t = _SPACE_IN_NUMBER.sub("", t)
-    return fix_confusions(t)
-
-
-# --- OCR の読み違いの補正（文脈を見て直す） ----------------------------------------
-
-def _char_kind(c: str) -> str:
-    if not c:
-        return ""
-    o = ord(c)
-    if 0x30A1 <= o <= 0x30FA or c == "ー":
-        return "kata"
-    if 0x3041 <= o <= 0x3096:
-        return "hira"
-    if 0x4E00 <= o <= 0x9FFF or c in "々〆":
-        return "kanji"
-    if c.isdigit() and c.isascii():
-        return "digit"
-    if c.isascii() and c.isalpha():
-        return "alpha"
-    return "other"
-
-
-# 読み違いの組：(カタカナの間, 漢字の間, 数字の間)。None は直さない
-_CONFUSIONS = {}
-for _kata, _kanji in (("ロ", "口"), ("ニ", "二"), ("エ", "工"), ("カ", "力"), ("タ", "夕"), ("ハ", "八"), ("ト", "卜")):
-    _CONFUSIONS[_kata] = (_kata, _kanji, None)
-    _CONFUSIONS[_kanji] = (_kata, _kanji, None)
-for _c in "ー一―‐":
-    _CONFUSIONS[_c] = ("ー", "一", "-")
-_CONFUSIONS["-"] = ("ー", None, None)
-for _c in "Oo〇":
-    _CONFUSIONS[_c] = (None, None, "0")
-for _c in "lI｜|":
-    _CONFUSIONS[_c] = (None, None, "1")
-_HIRA_FIX = {"<": "く", "L": "し"}
-_ORG_WORDS = ("株式会社", "有限会社", "合同会社", "合資会社", "合名会社", "一般社団法人", "公益社団法人",
-              "一般財団法人", "公益財団法人", "社会福祉法人", "医療法人", "学校法人", "法律事務所")
-
-
-def fix_confusions(text: str) -> str:
-    """OCR がよく間違える字（ロ/口、ー/一、O/0 など）を、前後の字の種類を見て直す。
-
-    前後の両方が同じ種類のときだけ直す（片方だけなら直さない。人名・社名を壊さないため）。
-    法人格の語（株式会杜 → 株式会社）は、同じ長さで1文字だけ違う並びを直す。
-    """
-    chars = list(text)
-    for i in range(len(chars)):
-        c = chars[i]
-        if c not in _CONFUSIONS and c not in _HIRA_FIX:
-            continue
-        prev_k = _char_kind(chars[i - 1]) if i > 0 else ""
-        next_k = _char_kind(chars[i + 1]) if i + 1 < len(chars) else ""
-        prev_k, next_k = prev_k or next_k, next_k or prev_k   # 端の字は、片側だけで決める
-        if prev_k != next_k or not prev_k:
-            continue
-        if prev_k == "hira" and c in _HIRA_FIX:
-            chars[i] = _HIRA_FIX[c]
-            continue
-        rule = _CONFUSIONS.get(c)
-        if not rule:
-            continue
-        kata, kanji, digit = rule
-        if prev_k == "kata" and kata:
-            chars[i] = kata
-        elif prev_k == "kanji" and kanji:
-            # 漢数字の「一」は、前後が漢字でも直さない字（人口・山口 のような正しい語を壊さない）
-            chars[i] = kanji
-        elif prev_k == "digit" and digit:
-            chars[i] = digit
-    t = "".join(chars)
-    # 長音：カタカナの直後の「一」「―」は長音（「サ一ビス」）。前だけ見る（後ろが記号でも）
-    t = re.sub(r"(?<=[ァ-ヺ])[一―‐](?=[ァ-ヺ]|$|\s)", "ー", t)
-    for word in _ORG_WORDS:
-        n = len(word)
-        for m in re.finditer(r"(?=(.{%d}))" % n, t):
-            seg = m.group(1)
-            if seg != word and sum(a != b for a, b in zip(seg, word)) == 1 and seg[-2:] != word[-2:] \
-                    or (seg != word and sum(a != b for a, b in zip(seg, word)) == 1 and seg[:2] == word[:2]):
-                t = t.replace(seg, word, 1)
-    return t
-
-
-def _join_boxes(boxes: list[tuple]):
-    """OCR が1行を2つの箱に分けたもの（「医療法人社団青葉会」「青葉クリニック」）をつなげる。
-
-    boxes: (文字, x0, y0, x1, y1[, 確信度])。確信度は低い方を残す。
-    """
-    boxes = sorted(boxes, key=lambda b: b[1])   # 左から順に、右へつなげる
-    out: list[list] = []
-    for b in boxes:
-        t, x0, y0, x1, y1 = b[:5]
-        conf = b[5] if len(b) > 5 else 1.0
-        hgt = y1 - y0
-        for o in out:
-            oh = o[4] - o[2]
-            same_row = abs((o[2] + o[4]) / 2 - (y0 + y1) / 2) < min(hgt, oh) * 0.4
-            if same_row and -min(hgt, oh) <= x0 - o[3] < max(hgt, oh) * OCR_JOIN_GAP:
-                o[0] += " " + t
-                o[3], o[2], o[4] = x1, min(o[2], y0), max(o[4], y1)
-                o[5] = min(o[5], conf)
-                break
-        else:
-            out.append([t, x0, y0, x1, y1, conf])
-    return out
-
-
-def ocr_lines(page, page_tag: int = 0, y_range: tuple[float, float] = (0.0, 1.0)) -> list[Line]:
-    from ltl_prep.core import ocr
-    rect = page.rect
-    w, h = rect.width or 1.0, rect.height or 1.0
-    boxes = [(ln.text, *ln.rect, ln.confidence) for ln in ocr.read_page(page, y_range=y_range)
-             if not ln.vertical]   # 縦書きは読み違いが多いので使わない
-    out = [Line(_ocr_text(t), x0 / w, y0 / h, x1 / w, y1 / h, (y1 - y0) * 0.8, page_tag, conf)
-           for t, x0, y0, x1, y1, conf in _join_boxes(boxes)]
-    out.sort(key=lambda ln: (round(ln.y0 * 200), ln.x0))
-    return out[:MAX_LINES]
-
-
-def _open(path: str):
-    doc = pymupdf.open(path)
-    if doc.needs_pass or doc.is_encrypted:
-        doc.close()
-        raise ValueError("パスワードで保護されたPDFのため読み取れません。")
-    if doc.page_count == 0:
-        doc.close()
-        raise ValueError("ページがないPDFです。")
-    return doc
-
-
-def _page_lines(page, use_ocr: bool, page_tag: int, y_range=(0.0, 1.0)) -> tuple[list[Line], bool]:
-    lines = text_lines(page, page_tag)
-    if sum(len(_compact(ln.text)) for ln in lines) >= MIN_TEXT_CHARS and not _has_scanner_layer(page):
-        return lines, False
-    if not use_ocr:
-        return lines, False
-    return ocr_lines(page, page_tag, y_range), True
-
-
-def first_page_lines(path: str, use_ocr: bool) -> tuple[list[Line], bool]:
-    """1ページ目の行と、OCR で読んだかどうか。読めないPDFは ValueError。"""
-    with _open(path) as doc:
-        return _page_lines(doc[0], use_ocr, 0)
-
-
-def page_text(path: str, max_chars: int = 2000) -> str:
-    """1ページ目の文字（テキスト層。なければPC内のOCR）。AIに添えるため。通信しない。"""
-    from ltl_prep.core import ocr
-    with _open(path) as doc:
-        lines, _ = _page_lines(doc[0], ocr.available(), 0)
-    return "\n".join(ln.text for ln in lines)[:max_chars]
-
-
-# --- 日付 ------------------------------------------------------------------------
-
-def _kanji_to_int(s: str) -> int | None:
-    if not s:
-        return None
-    if not any(c in "十百千" for c in s):
-        try:
-            return int("".join(str(_KANJI_DIGIT[c]) for c in s))
-        except KeyError:
-            return None
-    total, cur = 0, 0
-    for c in s:
-        if c in _KANJI_DIGIT:
-            cur = _KANJI_DIGIT[c]
-        elif c in "十百千":
-            unit = {"十": 10, "百": 100, "千": 1000}[c]
-            total += (cur or 1) * unit
-            cur = 0
-        else:
-            return None
-    return total + cur
-
-
-def kanji_numerals(text: str) -> str:
-    """年・月・日の直前の漢数字を算用数字にする（令和六年三月十五日 → 令和6年3月15日）。"""
-    def rep(m):
-        n = _kanji_to_int(m.group(1))
-        return str(n) if n is not None else m.group(1)
-    return _KANJI_NUM_RE.sub(rep, text)
-
-
-@dataclass(frozen=True)
-class FoundDate:
-    y: int
-    m: int
-    d: int | None          # None＝月までしか分からない
-    start: int
-    end: int
-
-
-def _valid(y: int, m: int, d: int | None, era: str | None, today: _dt.date) -> bool:
-    try:
-        day = _dt.date(y, m, d or 1)
-    except ValueError:
-        return False
-    if day > today:
-        return False
-    if era:
-        lo, hi = _ERA_RANGE[_ERA_NAME[era]]
-        last = _dt.date(y, m, 28) if d is None else day
-        if day < lo and last < lo or (hi and day > hi):
-            return False
-    return True
-
-
-def find_dates(text: str, today: _dt.date | None = None) -> list[FoundDate]:
-    today = today or _dt.date.today()
-    t = kanji_numerals(text)
-    out: list[FoundDate] = []
-    taken: list[tuple[int, int]] = []
-    for rx, wareki in ((_WAREKI_RE, True), (_SEIREKI_RE, False)):
-        for m in rx.finditer(t):
-            if wareki:
-                yy = 1 if m.group(2) == "元" else int(m.group(2))
-                y, era = _ERA_BASE[m.group(1)] + yy, m.group(1)
-                mo, d = int(m.group(3)), int(m.group(4))
-            else:
-                y, era = int(m.group(1)), None
-                mo, d = int(m.group(2)), int(m.group(3))
-            if _valid(y, mo, d, era, today):
-                out.append(FoundDate(y, mo, d, m.start(), m.end()))
-                taken.append((m.start(), m.end()))
-    for rx, wareki in ((_WAREKI_MONTH_RE, True), (_SEIREKI_MONTH_RE, False)):
-        for m in rx.finditer(t):
-            if any(a <= m.start() < b for a, b in taken):
-                continue
-            if wareki:
-                yy = 1 if m.group(2) == "元" else int(m.group(2))
-                y, era = _ERA_BASE[m.group(1)] + yy, m.group(1)
-                mo = int(m.group(3))
-            else:
-                y, era = int(m.group(1)), None
-                mo = int(m.group(2))
-            if _valid(y, mo, None, era, today):
-                out.append(FoundDate(y, mo, None, m.start(), m.end()))
-    return sorted(out, key=lambda f: f.start)
-
-
-def _dates_in(text: str) -> list[tuple[int, int, int]]:
-    return [(f.y, f.m, f.d) for f in find_dates(text) if f.d is not None]
-
-
-def to_wareki_month(y: int, m: int) -> str:
-    """2024, 3 → R6.3（備考の「頃作成」用）。"""
-    for start, abbr, base in ((_dt.date(2019, 5, 1), "R", 2019), (_dt.date(1989, 1, 8), "H", 1989),
-                              (_dt.date(1926, 12, 25), "S", 1926)):
-        if _dt.date(y, m, 28) >= start:
-            return f"{abbr}{y - base + 1}.{m}"
-    return f"{y}.{m}"
-
-
 def _is_noise(t: str) -> bool:
-    c = _compact(t)
+    c = compact(t)
     return bool(_STAMP_RE.match(c) or _PAGENO_RE.match(c) or find_dates(t) or _ADDRESSEE_RE.search(t)
                 or _MAIL_HEAD_RE.match(t))
 
@@ -573,7 +213,7 @@ def guess_title(lines: list[Line]) -> tuple[str, bool]:
     for ln in lines:
         if ln.y0 > TITLE_ZONE:
             continue
-        c = _compact(ln.text)
+        c = compact(ln.text)
         if (not 2 <= len(c) <= TITLE_MAX_CHARS or _is_noise(ln.text) or _ORG_RE.search(c)
                 or _SENTENCE_RE.search(c)):
             continue
@@ -639,7 +279,7 @@ def _strip_name(text: str) -> str:
 
 def _person_name(text: str) -> str:
     """2〜10文字の名前らしい並び（印を除く）。そうでなければ空。"""
-    t = _compact(_SEAL_TAIL.sub("", text))
+    t = compact(_SEAL_TAIL.sub("", text))
     if 2 <= len(t) <= 10 and not re.search(r"[0-9:：、。（）()]", t) and not _ORG_RE.search(t):
         return t
     return ""
@@ -657,8 +297,8 @@ def guess_author_by_kind(lines: list[Line], kind: str) -> tuple[str, bool]:
                 if name:
                     return name, False
     if kind == "診断書":
-        hosp = next((_compact(ln.text) for ln in lines if _HOSPITAL_RE.search(ln.text)
-                     and len(_compact(ln.text)) <= 30 and not _ADDRESSEE_RE.search(ln.text)), "")
+        hosp = next((compact(ln.text) for ln in lines if _HOSPITAL_RE.search(ln.text)
+                     and len(compact(ln.text)) <= 30 and not _ADDRESSEE_RE.search(ln.text)), "")
         doc = ""
         for ln in lines:
             m = _DOCTOR_RE.search(ln.text)
@@ -672,17 +312,17 @@ def guess_author_by_kind(lines: list[Line], kind: str) -> tuple[str, bool]:
             return hosp, False
     if kind == "登記":
         for ln in reversed(lines):
-            m = _LEGAL_BUREAU_RE.search(_compact(ln.text))
+            m = _LEGAL_BUREAU_RE.search(compact(ln.text))
             if m:
                 return m.group(1), False
     if kind == "戸籍":
         for ln in reversed(lines):
-            m = _MAYOR_RE.search(_compact(ln.text))
+            m = _MAYOR_RE.search(compact(ln.text))
             if m:
                 return m.group(1), False
     if kind == "裁判":
         for ln in lines:
-            m = _COURT_RE.search(_compact(ln.text))
+            m = _COURT_RE.search(compact(ln.text))
             if m:
                 return m.group(1), False
     return "", False
@@ -701,17 +341,17 @@ def guess_author(lines: list[Line], kind: str = "") -> tuple[str, bool]:
     parties = []   # 契約書の末尾の「甲 ○○株式会社」「乙 ××」は両者を作成者にする
     for ln in lines:
         m = _PARTY_RE.match(ln.text)
-        if m and _ORG_RE.search(_compact(m.group(2))) and (ln.y0 > 0.3 or ln.page == -1):
+        if m and _ORG_RE.search(compact(m.group(2))) and (ln.y0 > 0.3 or ln.page == -1):
             parties.append(_strip_name(m.group(2)))
     if len(parties) >= 2:
         return "・".join(dict.fromkeys(parties)), False
     date_lines = [ln for ln in lines if find_dates(ln.text)]
     cands = []
     for i, ln in enumerate(lines):
-        c = _compact(ln.text)
+        c = compact(ln.text)
         if not _ORG_RE.search(c) or _ADDRESSEE_RE.search(ln.text) or len(c) > 40:
             continue
-        if i + 1 < len(lines) and _ADDRESSEE_RE.fullmatch(_compact(lines[i + 1].text) or "x"):
+        if i + 1 < len(lines) and _ADDRESSEE_RE.fullmatch(compact(lines[i + 1].text) or "x"):
             continue   # 次の行が「御中」だけ（宛名）
         if re.match(r"^(場所|住所|所在地|振込先|お振込先|口座|宛先|To|TO|Cc|CC|件名)", ln.text):
             continue
@@ -741,8 +381,8 @@ def guess_addressee(lines: list[Line]) -> str:
         if m:
             name = _expand_org(m.group(1)).strip()
             name = re.sub(r"^(宛先|宛名)\s*[:：]\s*", "", name)
-            if 2 <= len(_compact(name)) <= 40:
-                return _compact(name) if not re.search(r"[A-Za-z]", name) else name
+            if 2 <= len(compact(name)) <= 40:
+                return compact(name) if not re.search(r"[A-Za-z]", name) else name
     for ln in lines:
         m = re.match(r"^(宛先|To)\s*[:：]\s*(.+)$", ln.text, re.IGNORECASE)
         if m:
@@ -786,7 +426,7 @@ def build_purpose(kind: str, title: str, author: str, addressee: str, amount: st
     """立証趣旨。ひな形に値を差し込めればその文（確かではない）、足りなければ短い決まった言い方。"""
     tmpl = PURPOSE_TEMPLATES.get(kind)
     vals = {"author": author, "addressee": addressee, "amount": amount, "title": title,
-            "date": _wareki_long(date)}
+            "date": wareki_long(date)}
     if kind in ("契約書", "合意書"):
         parts = author.split("・") if author else []
         if len(parts) == 2:
@@ -799,20 +439,6 @@ def build_purpose(kind: str, title: str, author: str, addressee: str, amount: st
             if len(text) <= PURPOSE_MAX:
                 return text, False
     return guess_purpose(title), True
-
-
-def _wareki_long(date: str) -> str:
-    m = re.fullmatch(r"(\d{4})年(\d{1,2})月(\d{1,2})日", date or "")
-    if not m:
-        return ""
-    y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
-    day = _dt.date(y, mo, d)
-    for start, name, base in ((_dt.date(2019, 5, 1), "令和", 2019), (_dt.date(1989, 1, 8), "平成", 1989),
-                              (_dt.date(1926, 12, 25), "昭和", 1926)):
-        if day >= start:
-            n = y - base + 1
-            return f"{name}{'元' if n == 1 else n}年{mo}月{d}日"
-    return date
 
 
 def guess_purpose(title: str) -> str:
@@ -864,22 +490,22 @@ def draft_pdf(path: str, use_ocr: bool | None = None, paper_remark: bool = True)
     if use_ocr is None:
         from ltl_prep.core import ocr
         use_ocr = ocr.available()
-    with _open(str(Path(path))) as doc:
+    with open_checked(path, "読み取れません") as doc:
         page = doc[0]
         scanned = is_scanned_page(page)
-        scanner_layer = _has_scanner_layer(page)
-        lines, by_ocr = _page_lines(page, use_ocr, 0)
+        scanner_layer = has_scanner_layer(page)
+        lines, by_ocr = page_lines(page, use_ocr)
         d = draft_from_lines(lines)
         if scanner_layer and by_ocr:
             # スキャナが付けた見えない文字層も読み、欄ごとに合わせる
-            hidden = _hidden_lines(page)
+            hidden = hidden_lines(page)
             if hidden:
                 d = _merge(draft_from_lines(hidden), d, lines)
         # 1ページ目で作成日か作成者が分からなければ、最終ページ（下半分）も読む
         if doc.page_count >= 2 and (not d.date or not d.author
                                     or "date" not in d.sure or "author" not in d.sure):
             last = doc[doc.page_count - 1]
-            more, more_ocr = _page_lines(last, use_ocr, -1, (LAST_PAGE_ZONE, 1.0))
+            more, more_ocr = page_lines(last, use_ocr, -1, (LAST_PAGE_ZONE, 1.0))
             if more:
                 d2 = draft_from_lines(lines + more)
                 for key in ("date", "author"):
@@ -895,32 +521,10 @@ def draft_pdf(path: str, use_ocr: bool | None = None, paper_remark: bool = True)
     d.by_ocr = by_ocr
     d.scanned = scanned
     if paper_remark:
-        if scanned:
-            d.remark = PAPER_SCAN_REMARK + ("、" + d.remark if d.remark else "")
-            d.notes["remark"] = "紙をスキャンしたPDFと判断し、「紙を電子化」を入れました。"
-        else:
-            d.notes["remark"] = "もともとデータの書類と判断し、「紙を電子化」を入れていません。"
+        d.note_scanned()
     if by_ocr:
         d.sure.clear()   # OCR で読んだ欄は、確かそうでも人に確かめてもらう
     return d
-
-
-def _hidden_lines(page) -> list[Line]:
-    """見えない文字層の行。"""
-    rect = page.rect
-    w, h = rect.width or 1.0, rect.height or 1.0
-    mat = page.rotation_matrix
-    out = []
-    for block in page.get_text("dict").get("blocks", ()):
-        for line in block.get("lines", ()):
-            t = _clean("".join(sp.get("text", "") for sp in line.get("spans", ())))
-            if not t:
-                continue
-            r = pymupdf.Rect(line["bbox"]) * mat
-            size = max((sp.get("size", 0.0) for sp in line.get("spans", ())), default=0.0)
-            out.append(Line(t, r.x0 / w, r.y0 / h, r.x1 / w, r.y1 / h, float(size)))
-    out.sort(key=lambda ln: (round(ln.y0 * 200), ln.x0))
-    return out[:MAX_LINES]
 
 
 @dataclass

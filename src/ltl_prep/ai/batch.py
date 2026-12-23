@@ -12,7 +12,8 @@ from dataclasses import dataclass, field
 
 from ltl_prep.ai import http, providers
 from ltl_prep.ai.bedrock_key import BedrockKeyError, parse_short_term_key
-from ltl_prep.core.schedule import ExtractionError, render_first_page_png, to_wareki
+from ltl_prep.core.dates import to_wareki
+from ltl_prep.core.schedule import ExtractionError, render_first_page_png
 
 
 @dataclass
@@ -75,17 +76,17 @@ def _scanned(path: str) -> bool | None:
     try:
         import pymupdf
 
-        from ltl_prep.core import schedule_local
+        from ltl_prep.core.page_lines import is_scanned_page
         with pymupdf.open(path) as doc:
-            return schedule_local.is_scanned_page(doc[0])
+            return is_scanned_page(doc[0])
     except Exception:  # noqa: BLE001
         return None
 
 
 def _ocr_text_for(path: str) -> str:
     try:
-        from ltl_prep.core import schedule_local
-        return schedule_local.page_text(path)
+        from ltl_prep.core.page_lines import page_text
+        return page_text(path)
     except Exception:  # noqa: BLE001 — 読めなければ添えない（画像だけで読む）
         return ""
 
