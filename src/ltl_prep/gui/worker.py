@@ -11,6 +11,7 @@ from typing import Any, Callable
 from PyQt6.QtCore import QObject, QRunnable, QThreadPool, pyqtSignal
 
 from ..ai.http import ProviderError
+from . import error_details
 
 
 def describe_error(exc: BaseException) -> str:
@@ -23,7 +24,7 @@ def describe_error(exc: BaseException) -> str:
     if isinstance(exc, (ValueError, OSError, ProviderError)):
         msg = str(exc).strip()
         return msg or type(exc).__name__
-    return f"予期しないエラーが発生しました（{type(exc).__name__}）"
+    return error_details.unexpected_text(exc)
 
 
 class _Signals(QObject):

@@ -25,6 +25,7 @@ from PyQt6.QtWidgets import (
 INPUT_TYPES = (QAbstractButton, QAbstractItemView, QAbstractSpinBox, QAbstractSlider, QComboBox,
                QLineEdit, QPlainTextEdit)
 
+from .. import error_details
 from ..widgets import error_label, primary_button, sub_label
 from ..worker import Job, JobRunner
 
@@ -125,6 +126,12 @@ class Page(QWidget):
         self.error = error_label()
         self.error.hide()
         bottom.addWidget(self.error)
+        self._details = ""   # 今出している想定外のエラーの詳細
+        self.copy_button = QPushButton()   # 想定外のエラーのときだけ出す
+        self.copy_button.setToolTip(error_details.COPY_TIP)
+        self.copy_button.clicked.connect(lambda: error_details.copy(self._details, self.copy_button))
+        self.copy_button.hide()
+        bottom.addWidget(self.copy_button, 0, Qt.AlignmentFlag.AlignLeft)
         self.bottom_area.hide()   # 結果もエラーもないときは場所を取らない
         outer.addWidget(self.bottom_area)
 
@@ -239,6 +246,7 @@ class Page(QWidget):
 
     def clear_messages(self) -> None:
         self.error.hide()
+        self.copy_button.hide()
         self.result_panel.hide()
         self.bottom_area.hide()
         self._set_run_quiet(False)
@@ -246,6 +254,9 @@ class Page(QWidget):
     def show_error(self, message: str) -> None:
         self.error.setText(message)
         self.error.show()
+        self.copy_button.setText(error_details.COPY_LABEL)
+        self._details = error_details.details_for(message)
+        self.copy_button.setVisible(bool(self._details))
         self.bottom_area.show()
 
     def show_result(self, message: str, output_dir: str | Path | None = None,

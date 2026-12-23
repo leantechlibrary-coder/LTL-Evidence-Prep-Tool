@@ -103,9 +103,13 @@ _PAGENO_RE = re.compile(r"^[-－ー]?\s*[0-9]{1,3}\s*[-－ー]?$|^[0-9]{1,3}\s*/
 # 日付の役割。前にあれば作成日らしい語・作成日でない語
 _DATE_GOOD = re.compile(r"(作成日|作成年月日|発行日|発行年月日|契約日|締結日|日付|送信日時|送信日|Date|証明日|診断日)\s*[:：]?\s*$",
                         re.IGNORECASE)
-_DATE_BAD = re.compile(r"(期限|期日|有効|生年月日|生まれ|受付|振込予定|支払日|お支払日|納期|満了|開始|終了|期間|入社|退職|"
+_DATE_BAD = re.compile(r"(期限|期日|有効|受付|振込予定|支払日|お支払日|納期|満了|開始|終了|期間|入社|退職|"
                        r"賃貸借期間|契約期間|入金予定|引渡日)\s*[:：]?\s*$")
-_DATE_AFTER_BAD = re.compile(r"^\s*(まで|迄|〜|~|～|から)")
+_BIRTH = re.compile(r"(生年月日|生まれ)\s*([（(]?西暦[)）]?)?\s*[:：]?\s*$")
+# 後ろにあれば作成日でない語：期間、生年月日（「…生」「…生まれ」「…(55歳)」。「生産」「生徒」「3歳児」などは除く）
+_DATE_AFTER_BAD = re.compile(
+    r"^\s*(まで|迄|〜|~|～|から|生まれ|生(?=\s*(?:$|[)）(（、,。・0-9満男女]))"
+    r"|[(（]?\s*(?:当時|年齢)?\s*満?\s*[0-9]{1,3}\s*[歳才](?!児|以上|以下|未満))")
 
 LAST_PAGE_ZONE = 0.5        # 最終ページは、この割合より下（署名欄）を読む（OCR のとき）
 PURPOSE_MAX = 100
@@ -234,6 +238,19 @@ def guess_title(lines: list[Line]) -> tuple[str, bool]:
     return best, best_sure
 
 
+def _row_label(lines: list[Line], ln: Line) -> str:
+    """表の形の書類で、日付のすぐ左にある見出し（「発行日」など）。「生年月日」だけは、間に性別などの欄が
+    入ることがあるので、別の日付にぶつかるまで左へ探す。"""
+    middle = (ln.y0 + ln.y1) / 2
+    row = [o for o in lines if o.page == ln.page and o.x1 <= ln.x0 and o.y0 < middle < o.y1]
+    for n, o in enumerate(sorted(row, key=lambda o: -o.x1)):
+        if find_dates(o.text):
+            break
+        if _BIRTH.search(o.text) or (n == 0 and (_DATE_GOOD.search(o.text) or _DATE_BAD.search(o.text))):
+            return o.text
+    return ""
+
+
 def guess_date(lines: list[Line], kind: str = "") -> tuple[str, bool, str]:
     """作成日を点数で選ぶ。戻り値: (2024年3月15日, 確かか, 備考に足す「R6.3頃作成」)。"""
     cands = []
@@ -241,9 +258,10 @@ def guess_date(lines: list[Line], kind: str = "") -> tuple[str, bool, str]:
         conv = kanji_numerals(ln.text)
         for f in find_dates(ln.text):
             before = conv[:f.start]
-            if not before.strip() and i > 0 and lines[i - 1].page == ln.page \
-                    and abs(lines[i - 1].y1 - ln.y0) < 0.03:
-                before = lines[i - 1].text   # 日付だけの行は、前の行をラベルとみなす
+            if not before.replace("西暦", "").strip():   # 日付だけの行は、同じ段の左の見出しか、前の行をラベルとみなす
+                before = _row_label(lines, ln)
+                if not before and i > 0 and lines[i - 1].page == ln.page and abs(lines[i - 1].y1 - ln.y0) < 0.03:
+                    before = lines[i - 1].text
             after = conv[f.end:]
             score = 0.0
             if _DATE_GOOD.search(before):
@@ -252,7 +270,7 @@ def guess_date(lines: list[Line], kind: str = "") -> tuple[str, bool, str]:
                 score += 1.0
             if ln.page == -1 and kind in ("契約書", "合意書", "陳述書"):
                 score += 1.5
-            if _DATE_BAD.search(before) or _DATE_AFTER_BAD.match(after):
+            if _DATE_BAD.search(before) or _BIRTH.search(before) or _DATE_AFTER_BAD.match(after):
                 score -= 3.0
             cands.append((score, -len(cands), f))
     if not cands:

@@ -299,9 +299,56 @@ def test_title_largest_line_without_title_word():
 
 
 def test_title_one_misread_character():
-    lines = [_ln("領収害", 0.08, 20.0)] + _BODY
-    assert sl.guess_title(lines) == ("領収書", False)
+    for read, title in (("領収害", "領収書"), ("診断畫", "診断書")):
+        lines = [_ln(read, 0.08, 20.0)] + _BODY
+        assert sl.guess_title(lines) == (title, False)
 
 
 def test_title_uniform_text_gives_nothing():
     assert sl.guess_title(_BODY)[0] == ""
+
+
+def _at(text: str, y: float, x0: float, x1: float) -> sl.Line:
+    return sl.Line(text=text, x0=x0, y0=y, x1=x1, y1=y + 0.015, size=11.0)
+
+
+@pytest.mark.parametrize("birth", [
+    [_at("昭和43年12月29日生", 0.2, 0.1, 0.4)],
+    [_at("鈴木一郎 S43.12.29生まれ", 0.2, 0.1, 0.4)],
+    [_at("昭和43年12月29日生（55歳）", 0.2, 0.1, 0.4)],
+    [_at("昭和43年12月29日(満55歳)", 0.2, 0.1, 0.4)],
+    [_at("鈴木一郎（昭和43年12月29日生）", 0.2, 0.1, 0.4)],
+    [_at("昭和43年12月29日生・55歳", 0.2, 0.1, 0.4)],
+    [_at("昭和43年12月29日（当時55歳）", 0.2, 0.1, 0.4)],
+    [_at("生年月日（西暦）1968年12月29日", 0.2, 0.1, 0.4)],
+    [_at("生年月日", 0.2, 0.1, 0.2), _at("西暦1968年12月29日", 0.2, 0.3, 0.5)],
+    [_at("生年月日", 0.2, 0.1, 0.2), _at("昭和43年12月29日", 0.2, 0.3, 0.5)],
+    [_at("生年月日", 0.2, 0.1, 0.2), _at("男", 0.198, 0.22, 0.24), _at("昭和43年12月29日", 0.203, 0.3, 0.5)],
+])
+def test_birth_date_is_not_the_document_date(birth):
+    """生年月日は作成年月日にしない。発行日があればそちらを採り、なければ空にする。"""
+    head = [_at("診断書", 0.08, 0.4, 0.6), _at("氏名 鈴木一郎", 0.15, 0.1, 0.3)]
+    issued = [_at("令和6年10月14日", 0.8, 0.1, 0.3)]
+    assert sl.guess_date(head + birth + issued, "診断書")[0] == "2024年10月14日"
+    assert sl.guess_date(head + birth, "診断書")[0] == ""
+
+
+@pytest.mark.parametrize("text", ["令和6年10月14日生産分", "令和6年10月14日 生徒各位", "令和6年10月14日",
+                                  "令和6年10月14日 生 活 状況", "令和6年10月14日 3歳児健診",
+                                  "令和6年10月14日 65歳以上の方へ", "令和6年10月14日 20歳未満"])
+def test_date_before_a_word_starting_with_the_same_character_is_kept(text):
+    assert sl.guess_date([_at(text, 0.1, 0.1, 0.4)])[0] == "2024年10月14日"
+
+
+def test_date_label_in_a_table_row_is_the_nearest_one():
+    """同じ段に「生年月日」と「発行日」が並ぶ表では、それぞれの日付のすぐ左の見出しを見る。"""
+    row = [_at("生年月日", 0.2, 0.05, 0.15), _at("昭和43年12月29日", 0.2, 0.2, 0.4),
+           _at("発行日", 0.2, 0.5, 0.58), _at("令和6年10月14日", 0.2, 0.6, 0.8)]
+    assert sl.guess_date(row, "診断書")[:2] == ("2024年10月14日", True)
+
+
+@pytest.mark.parametrize("label, between", [("有効期限", "発行後30日"), ("お支払期日", "翌月末日"), ("契約期間", "1年間")])
+def test_label_of_another_cell_in_the_row_does_not_drop_the_date(label, between):
+    """見出しの値が間にあるなら、その見出しは右の日付のものではない（生年月日だけは、間に性別などが入るので見る）。"""
+    row = [_at(label, 0.1, 0.05, 0.15), _at(between, 0.1, 0.2, 0.35), _at("令和6年10月14日", 0.1, 0.6, 0.8)]
+    assert sl.guess_date(row)[0] == "2024年10月14日"

@@ -23,12 +23,17 @@ on:
         description: "Store に出す版のタグ（例 v2.0.0）。空なら、ビルドだけしてタグは打たない"
         required: false
         default: ""
+      trial:
+        description: "実機で試すためのビルドを、公開しない下書きに置く（どの枝でもよい。タグは打たない）"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: windows-build-${{ github.ref }}
+  # 手で動かした分は、後の push で止めない（途中で止まると、受け渡し用のファイルが残るため）
+  group: windows-build-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || '' }}
   cancel-in-progress: true
 
 env:
@@ -103,7 +108,7 @@ jobs:
       # release ジョブへの受け渡し用（下書きを作るときだけ）。1日で消える設定にし、release ジョブがすぐ消す
       - name: Hand off to the release job
         id: handoff
-        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && (inputs.release_tag != '' || inputs.trial))
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: ltl-prep-windows
@@ -117,7 +122,7 @@ jobs:
   release:
     # タグ push 時、または画面から release_tag を指定して実行したとき：
     # 成果物を添付したリリースの「下書き」を作る（公開は手動）
-    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && (inputs.release_tag != '' || inputs.trial))
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -127,7 +132,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       ARTIFACT_ID: ${{ needs.build.outputs.artifact_id }}
       # 入力はシェルに直接埋め込まず、環境変数で渡す
-      TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name }}
+      TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || (startsWith(github.ref, 'refs/tags/v') && github.ref_name || '') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -135,6 +140,7 @@ jobs:
 
       # タグはアプリの版（ltl_prep.__version__）と一致させる。「このソフトについて」のソースのリンク先になる
       - name: Check tag matches app version
+        if: env.TAG != ''
         run: |
           ver=$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' src/ltl_prep/__init__.py)
           if [ "$TAG" != "v$ver" ]; then
@@ -143,7 +149,7 @@ jobs:
 
       # 画面から実行したときだけ：main から、まだないタグを打つ
       - name: Create tag (manual run)
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch' && env.TAG != ''
         run: |
           if [ "$GITHUB_REF" != "refs/heads/main" ]; then
             echo "タグは main から打ちます（選んだ枝: $GITHUB_REF）"; exit 1
@@ -157,7 +163,17 @@ jobs:
         with:
           name: ltl-prep-windows
           path: out
+      # 下書きは、書き込み権限のある人にしか見えない
+      - name: Create draft release (trial)
+        if: env.TAG == ''
+        run: |
+          short="${GITHUB_SHA:0:7}"
+          gh release create "trial-$short" $(find out -type f) \
+            --repo "$GITHUB_REPOSITORY" --draft --title "試用ビルド $GITHUB_REF_NAME $short" \
+            --notes "実機で試すためのビルドです。公開しないでください。"
+
       - name: Create draft release
+        if: env.TAG != ''
         run: |
           gh release create "$TAG" $(find out -type f) \
             --repo "$GITHUB_REPOSITORY" --draft --generate-notes --title "LTL 書証準備ツール $TAG"

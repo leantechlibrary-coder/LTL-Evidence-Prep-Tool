@@ -19,6 +19,7 @@ import math
 import os
 import re
 import threading
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -73,6 +74,14 @@ def _looks_numeric(text: str) -> bool:
 
 def _is_date_or_amount(text: str) -> bool:
     return bool(_DATE_OR_AMOUNT.search(text)) and not re.search(r"[OolI]", text)
+
+
+def _is_foreign_kanji(c: str) -> bool:
+    """日本語で使わない漢字（中国の簡体字など）か。Windows の日本語（cp932。髙・﨑も入る）にも、
+    JIS X 0213（頰・剝などの新しい常用漢字と、人名に使う字も入る）にもない漢字。"""
+    if not c or not unicodedata.name(c, "").startswith("CJK"):
+        return False
+    return not (c.encode("cp932", "ignore") or c.encode("shift_jis_2004", "ignore"))
 
 
 _lock = threading.Lock()
@@ -136,6 +145,7 @@ class _Engine:
         if len(chars) < 100:
             raise ValueError("認識モデルの文字表が読めません。")
         self.chars = ["", *chars, " "]   # 0 は CTC の空白（blank）
+        self.foreign = [i for i, c in enumerate(self.chars) if _is_foreign_kanji(c)]
 
     # --- 検出 ---
     def detect(self, rgb, params: "OcrParams | None" = None, want_skew: bool = False):
@@ -219,7 +229,15 @@ class _Engine:
         return self._num_ids
 
     def _decode(self, p, allowed=None):
+        """文字の確率の並びから、文字・確信度・一番低い文字の確率を出す。
+
+        モデルは中国語も読むので、日本語にない漢字は選ばず、次にありそうな字を採る（「說」→「説」）。
+        そこで「字がない」（0番）を選ぶと字が黙って消えるので、選ばせない。
+        """
         np = self.np
+        p = p.copy()
+        p[np.isin(p.argmax(axis=1), self.foreign), 0] = 0.0
+        p[:, self.foreign] = 0.0
         if allowed is not None:
             mask = np.full(p.shape[1], -1.0, dtype=p.dtype)
             ids = [i for i in allowed if i < p.shape[1]] + [0]

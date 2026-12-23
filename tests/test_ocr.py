@@ -3,6 +3,7 @@ import pymupdf
 import pytest
 
 from ltl_prep.core import ocr
+from ltl_prep.core.ocr_text import ocr_text
 
 needs_models = pytest.mark.skipif(not ocr.available(), reason="OCRのモデルがありません")
 
@@ -53,6 +54,50 @@ def test_read_page_top_only():
     title = next(ln for ln in lines if ln.text == "金銭消費貸借契約書")
     assert 140 < title.rect[0] < 160 and 60 < title.rect[1] < 75   # ページの座標（ポイント）
     assert not title.low_confidence
+
+
+def _is_japanese(c: str) -> bool:
+    try:
+        c.encode("cp932")
+        return True
+    except UnicodeEncodeError:
+        return bool(c.encode("shift_jis_2004", "ignore"))
+
+
+@needs_models
+@pytest.mark.parametrize("size", [9, 12, 20])
+def test_never_reads_chinese_characters(size):
+    """モデルは中国語も読む。日本語にない字（說・查・对 など）が出ると、Excel でその字だけ別の書体になる。"""
+    words = ["検査結果説明書", "診断書", "証明書", "調査報告書", "診療録", "産業医", "対応", "領収書", "議事録"]
+    doc = pymupdf.open()
+    page = _image_page(doc, [((72, 60 + 40 * i), w, size) for i, w in enumerate(words)])
+    texts = [ln.text for ln in ocr.read_page(page)]
+    assert [c for t in texts for c in t if not _is_japanese(c)] == []
+    assert [ocr_text(t) for t in texts] == words
+
+
+@needs_models
+def test_foreign_character_is_replaced_not_dropped():
+    """日本語にない字を外した所で、字が黙って消えない（自信の低い字として残し、確かめてもらう）。"""
+    import numpy as np
+    engine = ocr._engine_for()
+    ids = {c: i for i, c in enumerate(engine.chars)}
+    p = np.zeros((3, len(engine.chars)), dtype=np.float32)
+    p[0, ids["证"]], p[0, 0], p[0, ids["証"]] = 0.90, 0.08, 0.02
+    p[1, 0] = 1.0
+    p[2, ids["明"]] = 1.0
+    before = p.copy()
+    text, _score, low = engine._decode(p)
+    assert text == "証明" and low < ocr.LOW_CHAR_CONFIDENCE
+    assert (p == before).all()   # 渡した確率は書き換えない
+
+
+@needs_models
+def test_name_characters_can_still_be_read():
+    """人の名前に使う異体字と、新しい常用漢字は、読める字から外さない。"""
+    engine = ocr._engine_for()
+    foreign = {engine.chars[i] for i in engine.foreign}
+    assert foreign >= set("诊说說证查对领综") and not foreign & set("髙﨑德邉邊瀨廣澤國齋濱頰剝塡瘦々〆ヶ")
 
 
 @needs_models
