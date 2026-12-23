@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
 
 import pymupdf
@@ -204,7 +205,45 @@ OUTPUT_SUFFIX = "_提出用"
 # 提出前に知らせる、PDFの見えにくい中身（レビュー M8）。証拠の改変にならないよう勝手には消さず、
 # 利用者が「作成者などの情報を消す」を選んだときだけ、作成者などの情報と JavaScript・自動の動作を消す。
 # 注釈・添付ファイルは証拠の一部なので消さない。
-_META_KEYS = ("author", "title", "subject", "keywords", "creator")
+_PLAIN_INFO = {"Producer", "CreationDate", "ModDate", "Trapped"}   # 作った人が分からないもの（知らせない）
+_OBJECT_INFO = ("Metadata", "PieceInfo")   # ページや画像ごとに付く、作成者などの情報
+_NESTED_INFO = re.compile(r"/Metadata\s+\d+\s+\d+\s+R\b")   # 中の辞書に書かれたもの（貼り付けた図などにある）
+
+
+def _info_keys(doc) -> list[tuple[int, str]]:
+    """作成者などの情報が書かれた所（オブジェクトの番号, キー）。会社名などの独自の欄も含む。"""
+    typ, value = doc.xref_get_key(-1, "Info")
+    info = int(value.split()[0]) if typ == "xref" else 0
+    found = []
+    for xref in range(1, doc.xref_length()):
+        try:
+            keys = doc.xref_get_keys(xref)
+        except Exception:  # noqa: BLE001 — 辞書でないもの・壊れたものは飛ばす
+            continue
+        for key in keys:
+            typ, value = doc.xref_get_key(xref, key)
+            if (key in _OBJECT_INFO or (xref == info and key not in _PLAIN_INFO)
+                    or (typ in ("dict", "array") and _NESTED_INFO.search(value))):
+                if typ != "null" and value.strip():
+                    found.append((xref, key))
+    return found
+
+
+def _has_info(doc) -> bool:
+    if _info_keys(doc):
+        return True
+    meta = doc.metadata or {}   # 情報がファイルの末尾に直接書かれているもの
+    return any((meta.get(k) or "").strip() for k in ("author", "title", "subject", "keywords", "creator"))
+
+
+def _remove_info(doc) -> None:
+    for xref, key in _info_keys(doc):
+        value = doc.xref_get_key(xref, key)[1]
+        nested = key not in _OBJECT_INFO and _NESTED_INFO.search(value)
+        doc.xref_set_key(xref, key, _NESTED_INFO.sub("", value) if nested else "null")
+    doc.xref_set_key(-1, "Info", "null")
+    doc.set_metadata({})
+    doc.del_xml_metadata()
 
 
 def pdf_extras(path: str) -> list[str]:
@@ -214,8 +253,7 @@ def pdf_extras(path: str) -> list[str]:
         with pymupdf.open(path) as doc:
             if doc.needs_pass or doc.is_encrypted:
                 return []
-            meta = doc.metadata or {}
-            if any((meta.get(k) or "").strip() for k in _META_KEYS) or doc.get_xml_metadata().strip():
+            if _has_info(doc):
                 found.append("作成者などの情報")
             if doc.embfile_count():
                 found.append("添付ファイル")
@@ -231,8 +269,7 @@ def pdf_extras(path: str) -> list[str]:
 def _copy_stripped(src: str, dest) -> None:
     """作成者などの情報と JavaScript・自動の動作を消して新規保存する（ページ・注釈・添付はそのまま）。"""
     with pymupdf.open(src) as doc:
-        doc.set_metadata({})
-        doc.del_xml_metadata()
+        _remove_info(doc)
         remove_active_content(doc)
         safepath.save_pdf_new(doc, dest, garbage=1)
 
@@ -246,6 +283,7 @@ def _merge_pdfs(source_paths: list[str], dest, strip: bool = False) -> None:
             with pymupdf.open(p) as src:
                 out.insert_pdf(src)
         if strip:
+            _remove_info(out)
             remove_active_content(out)
         safepath.save_pdf_new(out, dest, garbage=3, deflate=True)
     finally:

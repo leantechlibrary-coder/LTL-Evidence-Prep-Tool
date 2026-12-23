@@ -18,6 +18,7 @@ from pathlib import Path
 import pymupdf
 
 from ltl_prep.core import pagebox, safepath
+from ltl_prep.core.pdf_isolate import isolated_bytes
 from ltl_prep.core.pdf_open import existing_file, open_checked, open_or_explain
 
 
@@ -88,9 +89,11 @@ def split_pdf(src: str, split_starts, work_dir: str | None = None) -> SplitResul
             part = pymupdf.open()
             try:
                 part.insert_pdf(doc, from_page=start, to_page=end)
-                safepath.save_pdf_new(part, dest, garbage=3, deflate=True)
+                data = isolated_bytes(part)
             finally:
                 part.close()
+            with safepath.open_new(dest) as f:
+                f.write(data)
             files.append(name)
 
     return SplitResult(output_dir=str(out_dir), files=files, ranges=ranges)
