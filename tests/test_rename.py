@@ -319,7 +319,7 @@ def _everything(path) -> str:
                                              else "") for x in range(1, doc.xref_length()))
 
 
-@pytest.mark.parametrize("where", ["info", "page", "pieceinfo"])
+@pytest.mark.parametrize("where", ["info", "page", "nested", "pieceinfo"])
 def test_hidden_author_info_is_found_and_removed(tmp_path, where):
     """文書の決まった欄（作成者・タイトル）以外に書かれた情報も、知らせて消す。"""
     doc = pymupdf.open()
@@ -328,10 +328,12 @@ def test_hidden_author_info_is_found_and_removed(tmp_path, where):
     if where == "info":   # Word などが書く会社名の欄
         doc.update_object(x, "<</Author()/Company(OFFICENAME)>>")
         doc.xref_set_key(-1, "Info", f"{x} 0 R")
-    elif where == "page":
+    elif where in ("page", "nested"):   # nested は、貼り付けた図などに付くもの
         doc.update_object(x, "<</Type/Metadata/Subtype/XML>>")
         doc.update_stream(x, b"<x>OFFICENAME</x>")
-        doc.xref_set_key(page.xref, "Metadata", f"{x} 0 R")
+        key, value = ("Metadata", f"{x} 0 R") if where == "page" else (
+            "Resources", f"<</Properties<</MC0<</Metadata {x} 0 R/Kept(yes)>>>>>>")
+        doc.xref_set_key(page.xref, key, value)
     else:
         doc.update_object(x, "<</App<</Private(OFFICENAME)>>>>")
         doc.xref_set_key(page.xref, "PieceInfo", f"{x} 0 R")
@@ -370,6 +372,17 @@ def test_comment_that_mentions_a_script_is_left_alone(tmp_path):
     assert rename.pdf_extras(src) == ["注釈"]
     with pymupdf.open(out) as d:
         assert d[0].first_annot.info["content"] == "memo (1) /S/JavaScript /JS(a) found"
+
+
+def test_script_beside_another_action_is_removed(tmp_path):
+    """動画の再生の動作に添えて書かれた JavaScript も見つけて消す。"""
+    doc = pymupdf.open()
+    x = doc.get_new_xref()
+    doc.update_object(x, "<</Type/Annot/Subtype/Screen/Rect[0 0 9 9]/A<</S/Rendition/OP 0/JS(app.alert)>>>>")
+    doc.xref_set_key(doc.new_page().xref, "Annots", f"[{x} 0 R]")
+    src, out = _strip_one(tmp_path, doc)
+    assert "JavaScript・自動の動作" in rename.pdf_extras(src)
+    assert "JavaScript・自動の動作" not in rename.pdf_extras(out) and "app.alert" not in _everything(out)
 
 
 def test_script_in_directly_written_annotation_is_removed(tmp_path):

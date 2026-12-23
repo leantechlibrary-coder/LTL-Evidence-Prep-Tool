@@ -143,6 +143,20 @@ def _marked_pages():
     return doc
 
 
+def _signed_pages():
+    """1ページ目の署名欄から、元の文書全体（しおりの見出し・ほかのページ）をたどれる。"""
+    doc = _text_pages()
+    doc.set_toc([[1, m, i] for i, m in enumerate(MARKS, 1)])
+    sig = _new(doc, "<</Type/Sig/Filter/Adobe.PPKLite/Contents<00>/Reference[<</Type/SigRef"
+                    f"/TransformMethod/DocMDP/Data {doc.pdf_catalog()} 0 R>>]>>")
+    fields = [_new(doc, f"<</Type/Annot/Subtype/Widget/FT/Sig/T(s{i})/V {sig} 0 R/Rect[10 10 40 40]>>")
+              for i in range(3)]
+    for page, f in zip(doc, fields):
+        doc.xref_set_key(page.xref, "Annots", f"[{f} 0 R]")
+    doc.xref_set_key(doc.pdf_catalog(), "AcroForm", "<</Fields[" + " ".join(f"{f} 0 R" for f in fields) + "]>>")
+    return doc
+
+
 CASES = {
     "文字だけ": _text_pages,
     "全ページで共有の置き場": lambda: _form_pages("page"),
@@ -156,6 +170,7 @@ CASES = {
     "ほかの注釈を切り替える印": _hide_pages,
     "読み上げ用の構造": _tagged_pages,
     "XFA": _xfa_pages,
+    "電子署名": _signed_pages,
     "画像のない共有の置き場": _marked_pages,
 }
 
@@ -185,6 +200,68 @@ def test_redact_leaves_nothing_of_the_page(tmp_path, case):
     for no in range(3):
         res = redact.redact_pdf(src, [redact.Box(no, 38, 40, 60, 50)])
         assert _marks_in(res.output_file) == {1, 2, 3} - {no + 1}
+
+
+def test_split_keeps_only_its_own_image(tmp_path):
+    """スキャンした束のように、全ページの画像の置き場が1つのとき、分けたファイルには自分の画像だけが残る。"""
+    doc = pymupdf.open()
+    images = []
+    for shade in (40, 120, 200):
+        pix = pymupdf.Pixmap(pymupdf.csGRAY, pymupdf.IRect(0, 0, 60, 80))
+        pix.clear_with(shade)
+        page = doc.new_page(width=300, height=400)
+        images.append(page.insert_image(page.rect, pixmap=pix))
+        doc.xref_set_key(page.xref, "Contents", f"{_new(doc, '<<>>', f'300 0 0 400 0 0 cm /I{len(images) - 1} Do'.encode())} 0 R")
+    shared = _new(doc, "<</XObject<<" + "".join(f"/I{i} {x} 0 R" for i, x in enumerate(images)) + ">>>>")
+    for page in doc:
+        doc.xref_set_key(page.xref, "Resources", f"{shared} 0 R")
+    src = _save(doc, tmp_path / "束.pdf")
+    res = split.split_pdf(src, [1, 2])
+    for shade, f in zip((40, 120, 200), res.files):
+        with pymupdf.open(str(pathlib.Path(res.output_dir) / f)) as out:
+            found = [x for x in range(1, out.xref_length()) if out.xref_get_key(x, "Subtype")[1] == "/Image"]
+            assert len(found) == 1 and set(pymupdf.Pixmap(out, found[0]).samples) == {shade}
+
+
+def test_split_drops_parts_without_touching_the_drawing(tmp_path):
+    """使っていない部品を外しても、描画の命令は1文字も変えない（字間の調整などで見た目が変わらないように）。"""
+    doc = _text_pages()
+    fonts = [_new(doc, f"<</Type/Font/Subtype/Type1/BaseFont/{n}>>") for n in ("Helvetica", "Courier")]
+    draw = b"BT 90 Tz /F#31 20 Tf 40 300 Td [(Th) -30 (e W)] TJ ET"
+    for page in doc:
+        doc.xref_set_key(page.xref, "Resources", f"<</Font<</F1 {fonts[0]} 0 R/F2 {fonts[1]} 0 R>>>>")
+        doc.xref_set_key(page.xref, "Contents", f"{_new(doc, '<<>>', draw)} 0 R")
+    src = _save(doc, tmp_path / "束.pdf")
+    res = split.split_pdf(src, [1])
+    with pymupdf.open(src) as before, pymupdf.open(str(pathlib.Path(res.output_dir) / res.files[0])) as after:
+        assert after[0].read_contents().strip() == draw
+        assert [f[3] for f in after[0].get_fonts()] == ["Helvetica"]
+        assert after[0].get_pixmap().samples == before[0].get_pixmap().samples
+
+
+def test_split_keeps_parts_used_inside_a_form_without_its_own_resources(tmp_path):
+    """図が自分の置き場を持たず、ページの置き場を借りているとき、図の中で使う部品も残す。"""
+    doc = _form_pages("page")
+    for i in range(3):
+        outer = _new(doc, "<</Type/XObject/Subtype/Form/BBox[0 0 300 400]>>", f"/X{i} Do".encode())
+        shared = doc.xref_get_key(doc[i].xref, "Resources")[1]
+        inner = doc.xref_get_key(int(shared.split()[0]), "XObject")[1]
+        doc.xref_set_key(doc[i].xref, "Resources", "<</XObject" + inner[:-2] + f"/W {outer} 0 R>>>>")
+        doc.xref_set_key(doc[i].xref, "Contents", f"{_new(doc, '<<>>', b'/W Do')} 0 R")
+    src = _save(doc, tmp_path / "束.pdf")
+    res = split.split_pdf(src, [1, 2])
+    assert [_marks_in(pathlib.Path(res.output_dir) / f) for f in res.files] == [{1}, {2}, {3}]
+
+
+def test_split_keeps_video(tmp_path):
+    """動画の再生の設定を、読み上げ用の構造と取り違えて消さない。"""
+    doc = _text_pages()
+    clip = _new(doc, "<</S/MR/N(CLIP)/P<</TF(TEMPACCESS)>>/C<</S/MCD/CT(video/mp4)>>>>")
+    a = _new(doc, f"<</Type/Annot/Subtype/Screen/Rect[9 9 99 99]/A<</S/Rendition/OP 0/R {clip} 0 R>>>>")
+    doc.xref_set_key(doc[0].xref, "Annots", f"[{a} 0 R]")
+    res = split.split_pdf(_save(doc, tmp_path / "束.pdf"), [1])
+    with pymupdf.open(str(pathlib.Path(res.output_dir) / res.files[0])) as out:
+        assert any("CLIP" in out.xref_object(x) for x in range(1, out.xref_length()))
 
 
 def test_split_keeps_fields_usable(tmp_path):

@@ -7,6 +7,7 @@ PDFの中では、ページどうしが部品でつながっていることが�
   - 入力欄の一覧から、ほかのページの入力欄をたどれるPDF
   - 印やボタンの「○ページ目へ移動」「表示を切り替える」などから、ほかのページ・注釈をたどれるPDF
   - 読み上げ用の文書の構造（タグ）や、XFA（入力欄全体の値を持つ、もう1つの書き方）があるPDF
+  - 電子署名から、元の文書全体（しおりの見出し・添付ファイルなど）をたどれるPDF
 
 分けたPDFはそのまま相手方と裁判所に渡るので、書き出す前に必ず取り除く。
 """
@@ -29,15 +30,9 @@ class IsolationError(RuntimeError):
 def isolated_bytes(part: pymupdf.Document) -> bytes:
     """抜き出したページだけの文書 part を、ほかのページの中身を除いて書き出す（part は中で書き換わる）。"""
     original = part.tobytes()
-    cut = _cut_other_pages(part) + _cut_other_fields(part)
+    changed = _cut_other_pages(part) + _cut_other_fields(part) + _drop_unused_parts(part)
     data = part.tobytes(garbage=3, deflate=True)
-    with pymupdf.open(stream=data, filetype="pdf") as doc:
-        n = _count_parts(doc)   # 下の clean は doc 自体も書き換えるので、先に数える
-        lean = doc.tobytes(garbage=3, deflate=True, clean=True)   # 使っていない部品を Resources から外す
-    with pymupdf.open(stream=lean, filetype="pdf") as doc:
-        if _count_parts(doc) != n:   # 余分な部品がないPDF（ふつうはこちら）は、中身の書き方を変えない
-            data, cut = lean, cut + 1
-    if cut:
+    if changed:   # つながりのないPDF（ふつうはこちら）は、見た目を比べるまでもない
         with (pymupdf.open(stream=original, filetype="pdf") as before,
               pymupdf.open(stream=data, filetype="pdf") as after):
             if not _looks_same(before, after):
@@ -65,31 +60,43 @@ def _annots(doc, page: int) -> list[int]:
 
 
 def _cut_other_pages(doc) -> int:
-    """抜き出していないページ・その注釈・読み上げ用の構造を空にする（移動先などから付いてきたもの）。
+    """抜き出していないページ・その注釈・元の文書全体の情報を空にする（移動先や署名などから付いてきたもの）。
     戻り値は空にした数。"""
-    keep = {doc.page_xref(i) for i in range(doc.page_count)}
+    keep = {doc.pdf_catalog()}
     for i in range(doc.page_count):
+        xref = doc.page_xref(i)
+        while xref and xref not in keep:   # ページと、それをまとめる親
+            keep.add(xref)
+            xref = next(iter(_refs(doc.xref_get_key(xref, "Parent")[1])), 0)
         for xref in _annots(doc, i):
             keep |= {xref, *_refs(doc.xref_get_key(xref, "Popup")[1])}
     n = 0
     for xref in range(1, doc.xref_length()):
         if xref in keep or doc.xref_is_stream(xref):
             continue
-        if _is_page_part(doc, xref, _keys(doc, xref)):
+        if _is_document_part(doc, xref, _keys(doc, xref)):
             doc.update_object(xref, EMPTY)
             n += 1
     return n
 
 
-def _is_page_part(doc, xref: int, keys: set[str]) -> bool:
-    """ページ・注釈・読み上げ用の構造か。/Type は省けることがあるので、持っているキーでも見分ける。"""
-    kind = doc.xref_get_key(xref, "Type")[1] if "Type" in keys else ""
-    return (kind in ("/Page", "/Annot", "/StructElem", "/StructTreeRoot")
-            or not kind and (
-                {"Subtype", "Rect"} <= keys                      # 注釈
-                or {"S", "P"} <= keys                            # 読み上げ用の構造
-                or ("Contents" in keys and "Subtype" not in keys   # ページ（注釈の /Contents は文面なので除く）
-                    and doc.xref_get_key(xref, "Contents")[0] in ("xref", "array"))))
+_DOCUMENT_TYPES = {"/Catalog", "/Pages", "/Page", "/Annot", "/StructElem", "/StructTreeRoot", "/Outlines", "/Thread"}
+
+
+def _is_document_part(doc, xref: int, keys: set[str]) -> bool:
+    """文書全体・ページ・注釈・しおり・読み上げ用の構造か。/Type は省けることがあるので、持っているキーでも見分ける。"""
+    if "Type" in keys:
+        return doc.xref_get_key(xref, "Type")[1] in _DOCUMENT_TYPES
+
+    def points(key: str) -> bool:   # 別のオブジェクトを指しているか
+        return doc.xref_get_key(xref, key)[0] == "xref"
+
+    return ({"Subtype", "Rect"} <= keys                               # 注釈
+            or {"Title", "Parent"} <= keys                            # しおりの見出し
+            or ("S" in keys and points("P") and doc.xref_get_key(xref, "S")[1] not in ("/MR", "/SR"))   # 構造（動画は除く）
+            or ("I" in keys and points("F"))                          # 記事のつながり（題名を持つ）
+            or ("Subtype" not in keys                                 # ページ（注釈の /Contents は文面なので除く）
+                and doc.xref_get_key(xref, "Contents")[0] in ("xref", "array")))
 
 
 def _cut_other_fields(doc) -> int:
@@ -132,21 +139,94 @@ def _is_field(doc, xref: int, keys: set[str]) -> bool:
     return "FT" in keys or ("T" in keys and bool(keys & {"Kids", "Parent"}))
 
 
-def _count_parts(doc) -> int:
-    """ページや図の部品置き場（Resources）に並んでいる、画像・図・文字の形・模様などの数。"""
+# --- 使っていない部品を置き場（Resources）から外す ---
+# 描画の命令には触らない。命令の中に名前が出てくる部品だけを、ページ（図・模様・文字）ごとの置き場に残す。
+
+_KINDS = {"/XObject", "/Font", "/Pattern", "/Properties", "/ExtGState", "/Shading"}
+_TOKEN = re.compile(r"\((?:\\.|[^\\)])*\)|<<|>>|[\[\]]|<[^<>]*>|/[^\s/<>\[\]()]*|[^\s/<>\[\]()]+", re.S)
+_NAME = re.compile(rb"/([^\x00\s()<>\[\]{}/%]*)")
+
+
+def _name(raw: bytes) -> bytes:
+    """名前の #20 のような書き方を元の文字に直す。"""
+    return re.sub(rb"#([0-9A-Fa-f]{2})", lambda m: bytes([int(m[1], 16)]), raw)
+
+
+def _entries(text: str) -> list[tuple[str, str]]:
+    """辞書の文字列 <</A 1 0 R/B<<…>>>> を、（名前, 値の文字列）に分ける。"""
+    tokens = _TOKEN.findall(text)[1:-1]
+    out, i = [], 0
+    while i < len(tokens):
+        name, start, depth = tokens[i], i + 1, 0
+        i += 1
+        while i < len(tokens):
+            depth += (tokens[i] in ("<<", "[")) - (tokens[i] in (">>", "]"))
+            i += 1
+            if depth == 0:
+                break
+        if tokens[i:i + 2][1:] == ["R"]:   # 12 0 R は3つで1つの値
+            i += 2
+        out.append((name, " ".join(tokens[start:i])))
+    return out
+
+
+def _dict_text(doc, value: str) -> str:
+    """値が参照なら、参照先の中身。"""
+    ref = _REF.fullmatch(value)
+    return doc.xref_object(int(ref[1]), compressed=True) if ref else value
+
+
+def _own_streams(doc, xref: int, pages: dict[int, int]) -> list[bytes] | None:
+    """その置き場を使う描画の命令。置き場を持つものでなければ None。"""
+    if xref in pages:
+        return [doc[pages[xref]].read_contents()]
+    if doc.xref_is_stream(xref):   # 図・模様
+        if doc.xref_get_key(xref, "Subtype")[1] == "/Image":
+            return None
+        return [doc.xref_stream(xref) or b""]
+    if doc.xref_get_key(xref, "Subtype")[1] == "/Type3":   # 1文字ずつ図で描く文字
+        glyphs = _refs(_dict_text(doc, doc.xref_get_key(xref, "CharProcs")[1]))
+        return [doc.xref_stream(g) or b"" for g in glyphs]
+    return None
+
+
+def _drop_unused_parts(doc) -> int:
+    """ページなどの置き場から、使っていない部品を外す。戻り値は直した置き場の数。"""
+    pages = {doc.page_xref(i): i for i in range(doc.page_count)}
     n = 0
     for xref in range(1, doc.xref_length()):
         if "Resources" not in _keys(doc, xref):
             continue
-        for kind in ("XObject", "Font", "Pattern", "Properties", "ExtGState"):
-            typ, value = doc.xref_get_key(xref, f"Resources/{kind}")
-            if typ == "dict":   # キーを数えるため、いったん別のオブジェクトにする
-                box = doc.get_new_xref()
-                doc.update_object(box, value)
-                n += len(_keys(doc, box))
-            elif typ == "xref":
-                n += len(_keys(doc, _refs(value)[0]))
+        streams = _own_streams(doc, xref, pages)
+        if streams is None:
+            continue
+        kinds = _entries(_dict_text(doc, doc.xref_get_key(xref, "Resources")[1]))
+        parts = {kind: _entries(_dict_text(doc, value)) for kind, value in kinds if kind in _KINDS}
+        used = _used_names(doc, streams, [e for entries in parts.values() for e in entries])
+        if xref in pages:   # 置き場を持たない注釈の図は、ページの置き場を使う
+            for a in _annots(doc, pages[xref]):
+                looks = _refs(_dict_text(doc, doc.xref_get_key(a, "AP")[1]))
+                used |= _used_names(doc, [b"/"], [("/", f"{x} 0 R") for x in looks])
+        kept = {kind: [e for e in entries if _name(e[0][1:].encode()) in used] for kind, entries in parts.items()}
+        if kept != parts:
+            doc.xref_set_key(xref, "Resources", "<<" + "".join(
+                f"{kind} <<{''.join(f'{k} {v}' for k, v in kept[kind])}>>" if kind in kept else f"{kind} {value}"
+                for kind, value in kinds) + ">>")
+            n += 1
     return n
+
+
+def _used_names(doc, streams: list[bytes], entries: list[tuple[str, str]]) -> set[bytes]:
+    """描画の命令に出てくる名前。使っている部品が自分の置き場を持たないときは、その中の名前も含む。"""
+    used: set[bytes] = set()
+    todo = [(_name(k[1:].encode()), value) for k, value in entries]
+    while streams:
+        for s in streams:
+            used |= {_name(m) for m in _NAME.findall(s)}
+        found = {_refs(value)[0] for k, value in todo if k in used and _refs(value)}
+        todo = [e for e in todo if e[0] not in used]
+        streams = [s for x in found if "Resources" not in _keys(doc, x) for s in _own_streams(doc, x, {}) or []]
+    return used
 
 
 def _looks_same(a, b) -> bool:

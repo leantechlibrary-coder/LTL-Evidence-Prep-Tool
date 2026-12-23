@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
 
 import pymupdf
@@ -206,6 +207,7 @@ OUTPUT_SUFFIX = "_提出用"
 # 注釈・添付ファイルは証拠の一部なので消さない。
 _PLAIN_INFO = {"Producer", "CreationDate", "ModDate", "Trapped"}   # 作った人が分からないもの（知らせない）
 _OBJECT_INFO = ("Metadata", "PieceInfo")   # ページや画像ごとに付く、作成者などの情報
+_NESTED_INFO = re.compile(r"/Metadata\s+\d+\s+\d+\s+R\b")   # 中の辞書に書かれたもの（貼り付けた図などにある）
 
 
 def _info_keys(doc) -> list[tuple[int, str]]:
@@ -218,9 +220,12 @@ def _info_keys(doc) -> list[tuple[int, str]]:
             keys = doc.xref_get_keys(xref)
         except Exception:  # noqa: BLE001 — 辞書でないもの・壊れたものは飛ばす
             continue
-        wanted = [k for k in keys if k in _OBJECT_INFO or (xref == info and k not in _PLAIN_INFO)]
-        found += [(xref, k) for k in wanted
-                  if (v := doc.xref_get_key(xref, k))[0] != "null" and v[1].strip()]
+        for key in keys:
+            typ, value = doc.xref_get_key(xref, key)
+            if (key in _OBJECT_INFO or (xref == info and key not in _PLAIN_INFO)
+                    or (typ in ("dict", "array") and _NESTED_INFO.search(value))):
+                if typ != "null" and value.strip():
+                    found.append((xref, key))
     return found
 
 
@@ -233,7 +238,9 @@ def _has_info(doc) -> bool:
 
 def _remove_info(doc) -> None:
     for xref, key in _info_keys(doc):
-        doc.xref_set_key(xref, key, "null")
+        value = doc.xref_get_key(xref, key)[1]
+        nested = key not in _OBJECT_INFO and _NESTED_INFO.search(value)
+        doc.xref_set_key(xref, key, _NESTED_INFO.sub("", value) if nested else "null")
     doc.xref_set_key(-1, "Info", "null")
     doc.set_metadata({})
     doc.del_xml_metadata()

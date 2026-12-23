@@ -69,6 +69,7 @@ src/ltl_prep/
     dates.py       # 日付を探す・和暦に直す
     pdf_open.py    # PDFを開いて扱えるか確かめる（共通）
     pdf_active.py  # JavaScript・自動の動作を見つける・消す
+    pdf_isolate.py  # 分割したPDFから、ほかのページの中身（画面に出ない部品）を除く
     rename.py
     kosho.py       # 号証番号の解析（Filename の core.py から）
     rename_input.py  # 貼り付け・証拠説明書ファイル（xlsx/csv/docx）の読み取り

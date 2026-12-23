@@ -6,7 +6,7 @@ import re
 # 押したときに動く /A・/Next のうち、消すもの（スクリプトの実行と、外部プログラムの起動）。
 # 注釈の文面などの文字列の中にある同じ並びは、動作ではないので飛ばす（1つ目のかっこで拾う）。
 _STRING = r"\((?:\\.|[^\\)])*\)|<[0-9A-Fa-f\s]*>"
-_RISKY = re.compile(rf"({_STRING})|/S\s*/(?:JavaScript|Launch)\b", re.S)
+_RISKY = re.compile(rf"({_STRING})|/S\s*/(?:JavaScript|Launch)\b|/JS\s*(?=[(<\d])(?!\(\))", re.S)
 _RISKY_BODY = re.compile(rf"/JS\s*(?:{_STRING}|\d+\s+\d+\s+R\b)|({_STRING})|/S\s*/(?:JavaScript|Launch)\b", re.S)
 _GOTO_ACTION = re.compile(r"/S\s*/GoTo\b")
 _REF = re.compile(r"(\d+)\s+\d+\s+R\b")
