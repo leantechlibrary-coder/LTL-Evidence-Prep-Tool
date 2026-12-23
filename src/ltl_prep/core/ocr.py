@@ -232,9 +232,11 @@ class _Engine:
         """文字の確率の並びから、文字・確信度・一番低い文字の確率を出す。
 
         モデルは中国語も読むので、日本語にない漢字は選ばず、次にありそうな字を採る（「說」→「説」）。
+        そこで「字がない」（0番）を選ぶと字が黙って消えるので、選ばせない。
         """
         np = self.np
         p = p.copy()
+        p[np.isin(p.argmax(axis=1), self.foreign), 0] = 0.0
         p[:, self.foreign] = 0.0
         if allowed is not None:
             mask = np.full(p.shape[1], -1.0, dtype=p.dtype)

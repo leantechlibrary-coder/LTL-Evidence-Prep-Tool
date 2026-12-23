@@ -77,6 +77,22 @@ def test_never_reads_chinese_characters(size):
 
 
 @needs_models
+def test_foreign_character_is_replaced_not_dropped():
+    """日本語にない字を外した所で、字が黙って消えない（自信の低い字として残し、確かめてもらう）。"""
+    import numpy as np
+    engine = ocr._engine_for()
+    ids = {c: i for i, c in enumerate(engine.chars)}
+    p = np.zeros((3, len(engine.chars)), dtype=np.float32)
+    p[0, ids["证"]], p[0, 0], p[0, ids["証"]] = 0.90, 0.08, 0.02
+    p[1, 0] = 1.0
+    p[2, ids["明"]] = 1.0
+    before = p.copy()
+    text, _score, low = engine._decode(p)
+    assert text == "証明" and low < ocr.LOW_CHAR_CONFIDENCE
+    assert (p == before).all()   # 渡した確率は書き換えない
+
+
+@needs_models
 def test_name_characters_can_still_be_read():
     """人の名前に使う異体字と、新しい常用漢字は、読める字から外さない。"""
     engine = ocr._engine_for()
