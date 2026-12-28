@@ -6,7 +6,7 @@ license = "AGPL-3.0-only"
 requires-python = "==3.14.*"
 # 実行時依存はバージョンを完全固定する（CLAUDE.md の方針）。追加時は docs/notes.md に理由を書く。
 dependencies = [
-    "pymupdf-lite==2.2",   # AGPL-3.0。PDF処理。pymupdf 本体は onnxruntime 等を引き込むため lite を使う
+    "pymupdf-lite==2.3",   # AGPL-3.0。PDF処理。pymupdf 本体は onnxruntime 等を引き込むため lite を使う
     "PyQt6==6.12.1",       # GPL-3.0。GUI
     "openpyxl==3.1.5",     # MIT。証拠説明書 xlsx の読み書き
     "fonttools==4.69.1",   # MIT。刻印フォントのサブセット埋め込み
